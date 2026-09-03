@@ -33,10 +33,25 @@ export FRONTIERCS_GROUP_SIZE=3
 export FRONTIERCS_GROUPS_PER_UPDATE=2
 export FRONTIERCS_MEMORY_ROUNDS=4
 export FRONTIERCS_CANDIDATES_PER_PROBLEM=1
+# Set to 0 for ACT-only optimization. Memory is still generated, traced, and
+# supplied to later rounds; only WRITE responses are excluded from training.
+export FRONTIERCS_TRAIN_WRITE=1
 export FRONTIERCS_ACT_MAX_NEW_TOKENS=25600
 export FRONTIERCS_WRITE_MAX_NEW_TOKENS=25600
 export FRONTIERCS_SEQ_LENGTH=32768
 export FRONTIERCS_MAX_TOKENS_PER_GPU=32768
+
+# Optional ACT exploration shaping. A positive beta generates one memory after
+# every ACT round, including a terminal memory after the final round. An
+# external LLM sees only each previous/updated memory pair and assigns four
+# 0/1/2 scores. Use a dedicated key when possible; OPENAI_API_KEY is accepted
+# as a fallback by the launcher.
+export FRONTIERCS_ACT_EXPLORE_BETA=0
+# export FRONTIERCS_EXPLORE_JUDGE_API_KEY=...
+export FRONTIERCS_EXPLORE_JUDGE_API_BASE=https://api.openai.com/v1
+export FRONTIERCS_EXPLORE_JUDGE_MODEL=gpt-5-mini
+export FRONTIERCS_EXPLORE_JUDGE_TIMEOUT=60
+export FRONTIERCS_EXPLORE_JUDGE_CONCURRENCY=64
 
 # Hardware topology. FRONTIERCS_NGPU defaults to all visible GPUs and
 # FRONTIERCS_TP defaults to FRONTIERCS_NGPU.
