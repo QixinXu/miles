@@ -14,11 +14,16 @@ if [ -z "${FRONTIERCS_ROOT}" ] || [ ! -d "${FRONTIERCS_ROOT}/algorithmic/problem
 fi
 FRONTIERCS_ROOT="$(cd -- "${FRONTIERCS_ROOT}" >/dev/null 2>&1 && pwd)"
 PROMPT_DATA="${FRONTIERCS_PROMPT_DATA:-${SCRIPT_DIR}/data/problem_groups_30.jsonl}"
+PROMPT_DATA_SOURCES="${FRONTIERCS_PROMPT_DATA_SOURCES:-}"
+USE_STATEMENT_IMAGES="${FRONTIERCS_USE_STATEMENT_IMAGES:-0}"
+ALE_JUDGE_TOKEN="${ALE_BENCH_JUDGE_TOKEN:-}"
 MEMORY_ROUNDS="${FRONTIERCS_MEMORY_ROUNDS:-4}"
-CANDIDATES_PER_PROBLEM="${FRONTIERCS_CANDIDATES_PER_PROBLEM:-1}"
+CANDIDATES_PER_PROBLEM="${FRONTIERCS_CANDIDATES_PER_PROBLEM:-4}"
 GROUP_SIZE="${FRONTIERCS_GROUP_SIZE:-3}"
 GROUPS_PER_UPDATE="${FRONTIERCS_GROUPS_PER_UPDATE:-2}"
 TRAIN_WRITE="${FRONTIERCS_TRAIN_WRITE:-1}"
+WRITE_ADVANTAGE_MODE="${FRONTIERCS_WRITE_ADVANTAGE_MODE:-grpo}"
+WRITE_CANDIDATES="${FRONTIERCS_WRITE_CANDIDATES:-4}"
 ACT_MAX_NEW_TOKENS="${FRONTIERCS_ACT_MAX_NEW_TOKENS:-25600}"
 WRITE_MAX_NEW_TOKENS="${FRONTIERCS_WRITE_MAX_NEW_TOKENS:-25600}"
 WRITER_MAX_PROMPT_CHARS="${FRONTIERCS_WRITER_MAX_PROMPT_CHARS:-120000}"
@@ -26,6 +31,7 @@ DIAGNOSTICS_CHARS="${FRONTIERCS_DIAGNOSTICS_CHARS:-12000}"
 JUDGE_TIMEOUT_SECONDS="${FRONTIERCS_JUDGE_TIMEOUT_SECONDS:-1800}"
 JUDGE_POLL_SECONDS="${FRONTIERCS_JUDGE_POLL_SECONDS:-1}"
 ACT_EXPLORE_BETA="${FRONTIERCS_ACT_EXPLORE_BETA:-0}"
+ACT_ADVANTAGE_MODE="${FRONTIERCS_ACT_ADVANTAGE_MODE:-group_relative}"
 EXPLORE_JUDGE_API_KEY="${FRONTIERCS_EXPLORE_JUDGE_API_KEY:-${OPENAI_API_KEY:-}}"
 EXPLORE_JUDGE_API_BASE="${FRONTIERCS_EXPLORE_JUDGE_API_BASE:-https://api.openai.com/v1}"
 EXPLORE_JUDGE_MODEL="${FRONTIERCS_EXPLORE_JUDGE_MODEL:-gpt-5-mini}"
@@ -45,6 +51,34 @@ OUTPUT_ROOT="${FRONTIERCS_OUTPUT_ROOT:-${FRONTIERCS_ROOT}/qwen_eval/results/fron
 JUDGE_PORT="${FRONTIERCS_JUDGE_PORT:-8081}"
 GOJUDGE_PORT="${FRONTIERCS_GOJUDGE_PORT:-5050}"
 JUDGE_URL="${FRONTIERCS_JUDGE_URL:-http://127.0.0.1:${JUDGE_PORT}}"
+if [ -n "${PROMPT_DATA_SOURCES}" ]; then
+  if [ -n "${FRONTIERCS_PROMPT_DATA:-}" ]; then
+    echo "Set either FRONTIERCS_PROMPT_DATA or FRONTIERCS_PROMPT_DATA_SOURCES, not both." >&2
+    exit 2
+  fi
+  IFS=';' read -r -a SOURCE_SPECS <<< "${PROMPT_DATA_SOURCES}"
+  MERGE_ARGS=()
+  HAS_ALE_SOURCE=0
+  for SOURCE_SPEC in "${SOURCE_SPECS[@]}"; do
+    [ -n "${SOURCE_SPEC}" ] || continue
+    MERGE_ARGS+=(--source "${SOURCE_SPEC}")
+    SOURCE_NAME="${SOURCE_SPEC%%=*}"
+    case "${SOURCE_NAME,,}" in
+      ale|ale_bench|ale-bench) HAS_ALE_SOURCE=1 ;;
+    esac
+  done
+  if [ "${#MERGE_ARGS[@]}" -lt 4 ]; then
+    echo "FRONTIERCS_PROMPT_DATA_SOURCES must name at least two DATASET=/path entries separated by semicolons." >&2
+    exit 2
+  fi
+  if [ "${HAS_ALE_SOURCE}" -eq 1 ] && [ -z "${ALE_JUDGE_TOKEN}" ]; then
+    echo "ALE_BENCH_JUDGE_TOKEN is required when ale_bench is in FRONTIERCS_PROMPT_DATA_SOURCES." >&2
+    exit 2
+  fi
+  PROMPT_DATA="${OUTPUT_ROOT}/${RUN_ID}/input_data/mixed_groups.jsonl"
+  python3 "${SCRIPT_DIR}/merge_group_datasets.py" \
+    "${MERGE_ARGS[@]}" --output "${PROMPT_DATA}"
+fi
 if [ ! -f "${PROMPT_DATA}" ]; then
   echo "Missing group dataset: ${PROMPT_DATA}" >&2
   exit 2
@@ -67,10 +101,46 @@ if [ "${MEMORY_ROUNDS}" -lt 1 ] || [ "${CANDIDATES_PER_PROBLEM}" -lt 1 ]; then
   echo "FRONTIERCS_MEMORY_ROUNDS and FRONTIERCS_CANDIDATES_PER_PROBLEM must be at least 1" >&2
   exit 2
 fi
+if ! [[ "${WRITE_CANDIDATES}" =~ ^[1-9][0-9]*$ ]]; then
+  echo "FRONTIERCS_WRITE_CANDIDATES must be a positive integer" >&2
+  exit 2
+fi
 case "${TRAIN_WRITE}" in
   0|1) ;;
   *)
     echo "FRONTIERCS_TRAIN_WRITE must be 0 or 1" >&2
+    exit 2
+    ;;
+esac
+case "${WRITE_ADVANTAGE_MODE}" in
+  direct|positive_only|center_by_round)
+    if [ "${WRITE_CANDIDATES}" -ne 1 ]; then
+      echo "FRONTIERCS_WRITE_CANDIDATES must be 1 unless FRONTIERCS_WRITE_ADVANTAGE_MODE=grpo" >&2
+      exit 2
+    fi
+    ;;
+  grpo)
+    if [ "${TRAIN_WRITE}" -ne 1 ] || [ "${WRITE_CANDIDATES}" -lt 2 ]; then
+      echo "WRITE GRPO requires FRONTIERCS_TRAIN_WRITE=1 and FRONTIERCS_WRITE_CANDIDATES>=2" >&2
+      exit 2
+    fi
+    ;;
+  *)
+    echo "FRONTIERCS_WRITE_ADVANTAGE_MODE must be direct, positive_only, center_by_round, or grpo" >&2
+    exit 2
+    ;;
+esac
+case "${ACT_ADVANTAGE_MODE}" in
+  raw|task_baseline|temporal_problem_relative)
+    ;;
+  group_relative)
+    if [ "${CANDIDATES_PER_PROBLEM}" -lt 2 ]; then
+      echo "${ACT_ADVANTAGE_MODE} requires FRONTIERCS_CANDIDATES_PER_PROBLEM>=2" >&2
+      exit 2
+    fi
+    ;;
+  *)
+    echo "FRONTIERCS_ACT_ADVANTAGE_MODE must be raw, task_baseline, temporal_problem_relative, or group_relative" >&2
     exit 2
     ;;
 esac
@@ -232,7 +302,7 @@ esac
 
 echo "Frontier-CS complete-episode TTT run: ${RUN_ID}"
 echo "model=${MODEL_LABEL} model_config=${MODEL_CONFIG_SCRIPT}"
-echo "groups=${GROUP_COUNT} G=${GROUP_SIZE} groups_per_update=${GROUPS_PER_UPDATE} rounds=${MEMORY_ROUNDS} K=${CANDIDATES_PER_PROBLEM} train_write=${TRAIN_WRITE}"
+echo "groups=${GROUP_COUNT} G=${GROUP_SIZE} groups_per_update=${GROUPS_PER_UPDATE} rounds=${MEMORY_ROUNDS} K_act=${CANDIDATES_PER_PROBLEM} act_advantage=${ACT_ADVANTAGE_MODE} K_write=${WRITE_CANDIDATES} train_write=${TRAIN_WRITE} write_advantage=${WRITE_ADVANTAGE_MODE}"
 echo "act_explore_beta=${ACT_EXPLORE_BETA} explore_judge_model=${EXPLORE_JUDGE_MODEL} terminal_memory_enabled=${EXPLORE_ENABLED}"
 echo "epochs=${NUM_EPOCHS} optimizer_steps_per_epoch=${UPDATES_PER_EPOCH} total_optimizer_steps=${NUM_UPDATES}"
 echo "kl_mode=${KL_MODE} kl_coef=${KL_COEF} kl_type=${KL_TYPE} unbiased_kl=${USE_UNBIASED_KL} ref_update_interval=${REF_UPDATE_INTERVAL:-frozen}"
@@ -279,7 +349,7 @@ if [ $((TOTAL_ACTOR_GPUS % MODEL_PARALLEL_SIZE)) -ne 0 ]; then
   exit 2
 fi
 DP_SIZE=$((TOTAL_ACTOR_GPUS / MODEL_PARALLEL_SIZE))
-SAMPLES_PER_EPISODE=$((GROUP_SIZE * MEMORY_ROUNDS * CANDIDATES_PER_PROBLEM + TRAIN_WRITE * (MEMORY_ROUNDS - 1)))
+SAMPLES_PER_EPISODE=$((GROUP_SIZE * MEMORY_ROUNDS * CANDIDATES_PER_PROBLEM + TRAIN_WRITE * WRITE_CANDIDATES * (MEMORY_ROUNDS - 1)))
 SAMPLES_PER_UPDATE=$((GROUPS_PER_UPDATE * SAMPLES_PER_EPISODE))
 if [ "${SAMPLES_PER_UPDATE}" -lt "${DP_SIZE}" ] \
   || [ $((SAMPLES_PER_UPDATE % DP_SIZE)) -ne 0 ]; then
@@ -345,19 +415,24 @@ RUNTIME_ENV_JSON="{
     \"FRONTIERCS_RUN_ID\": \"${RUN_ID}\",
     \"FRONTIERCS_OUTPUT_ROOT\": \"${OUTPUT_ROOT}\",
     \"FRONTIERCS_JUDGE_URL\": \"${JUDGE_URL}\",
+    \"FRONTIERCS_ALE_JUDGE_URL\": \"${FRONTIERCS_ALE_JUDGE_URL:-http://127.0.0.1:8082}\",
+    \"FRONTIERCS_USE_STATEMENT_IMAGES\": \"${USE_STATEMENT_IMAGES}\",
+    \"ALE_BENCH_JUDGE_TOKEN\": \"${ALE_JUDGE_TOKEN}\",
+    \"ALE_BENCH_CATALOG\": \"${ALE_BENCH_CATALOG:-${FRONTIERCS_ROOT}/qwen_eval/ale_bench_dataset/ale_bench_task_catalog_40.jsonl}\",
     \"FRONTIERCS_MEMORY_ROUNDS\": \"${MEMORY_ROUNDS}\",
     \"FRONTIERCS_CANDIDATES_PER_PROBLEM\": \"${CANDIDATES_PER_PROBLEM}\",
     \"FRONTIERCS_GROUP_SIZE\": \"${GROUP_SIZE}\",
     \"FRONTIERCS_TRAIN_WRITE\": \"${TRAIN_WRITE}\",
+    \"FRONTIERCS_WRITE_CANDIDATES\": \"${WRITE_CANDIDATES}\",
     \"FRONTIERCS_ACT_MAX_NEW_TOKENS\": \"${ACT_MAX_NEW_TOKENS}\",
     \"FRONTIERCS_WRITE_MAX_NEW_TOKENS\": \"${WRITE_MAX_NEW_TOKENS}\",
     \"FRONTIERCS_WRITER_MAX_PROMPT_CHARS\": \"${WRITER_MAX_PROMPT_CHARS}\",
     \"FRONTIERCS_DIAGNOSTICS_CHARS\": \"${DIAGNOSTICS_CHARS}\",
     \"FRONTIERCS_JUDGE_TIMEOUT_SECONDS\": \"${JUDGE_TIMEOUT_SECONDS}\",
     \"FRONTIERCS_JUDGE_POLL_SECONDS\": \"${JUDGE_POLL_SECONDS}\",
-    \"FRONTIERCS_ACT_ADVANTAGE_MODE\": \"${FRONTIERCS_ACT_ADVANTAGE_MODE:-temporal_problem_relative}\",
+    \"FRONTIERCS_ACT_ADVANTAGE_MODE\": \"${ACT_ADVANTAGE_MODE}\",
     \"FRONTIERCS_WRITE_REWARD_MODE\": \"${FRONTIERCS_WRITE_REWARD_MODE:-delta}\",
-    \"FRONTIERCS_WRITE_ADVANTAGE_MODE\": \"${FRONTIERCS_WRITE_ADVANTAGE_MODE:-direct}\",
+    \"FRONTIERCS_WRITE_ADVANTAGE_MODE\": \"${WRITE_ADVANTAGE_MODE}\",
     \"FRONTIERCS_WRITE_ADVANTAGE_SCALE\": \"${FRONTIERCS_WRITE_ADVANTAGE_SCALE:-1.0}\",
     \"FRONTIERCS_ACT_CODE_CONTEXT\": \"${FRONTIERCS_ACT_CODE_CONTEXT:-none}\",
     \"FRONTIERCS_ENABLE_THINKING\": \"${FRONTIERCS_ENABLE_THINKING:-1}\",
