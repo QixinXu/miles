@@ -1,0 +1,9 @@
+logs/
+__pycache__/
+.ruff_cache/
+data/
+notes/figs/
+notes/*.html
+notes/*.png
+notes/*.json
+!notes/adv_viewer_template.html

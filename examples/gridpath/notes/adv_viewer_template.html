@@ -1,0 +1,431 @@
+<title>4B Adversarial-Start Traces</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+Condensed:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+/* Layout: a lab-notebook trace reader. Example tabs, then the chain's segments (turn, memory, turn, memory).
+   Left: the board replayed to the selected step, sticky. Right: the steps (thinking, tool calls, results) or the memory. */
+:root {
+  --paper: #f3f5f6; --panel: #ffffff; --ink: #17202a; --muted: #5a6875; --line: #d7dee3; --soft: #e9eef1;
+  --path: #2a57c2; --path-soft: #dbe5fb; --wall: #2b3540; --ok: #1d7a46; --ok-soft: #dcefe3;
+  --bad: #b2431b; --bad-soft: #f7e3da; --probe: #8995a1; --hl: #e0a100; --mem: #6a4fb3; --mem-soft: #ebe5f8;
+  --f-text: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --f-head: "IBM Plex Sans Condensed", "IBM Plex Sans", system-ui, sans-serif;
+  --f-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --paper: #0f1418; --panel: #161d23; --ink: #dfe6ec; --muted: #94a2ae; --line: #27323b; --soft: #1d262e;
+  --path: #7fa4ff; --path-soft: #22325a; --wall: #56636f; --ok: #5dc78c; --ok-soft: #173426;
+  --bad: #f0895c; --bad-soft: #3d2219; --probe: #6f7c88; --hl: #f2c14e; --mem: #b9a2f5; --mem-soft: #2a2342; color-scheme: dark; } }
+:root[data-theme="dark"] {
+  --paper: #0f1418; --panel: #161d23; --ink: #dfe6ec; --muted: #94a2ae; --line: #27323b; --soft: #1d262e;
+  --path: #7fa4ff; --path-soft: #22325a; --wall: #56636f; --ok: #5dc78c; --ok-soft: #173426;
+  --bad: #f0895c; --bad-soft: #3d2219; --probe: #6f7c88; --hl: #f2c14e; --mem: #b9a2f5; --mem-soft: #2a2342; color-scheme: dark; }
+
+body { background: var(--paper); color: var(--ink); font: 15px/1.55 var(--f-text); }
+.wrap { max-width: 1280px; margin: 0 auto; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+h1, h2, h3, h4 { font-family: var(--f-head); font-weight: 600; text-wrap: balance; margin: 0; }
+code, pre, .mono { font-family: var(--f-mono); }
+button { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--hl); outline-offset: 2px; }
+
+header.top { padding-block: 32px 8px; display: grid; gap: 14px; }
+.eyebrow { font: 500 12px/1 var(--f-mono); letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin: 0; }
+h1 { font-size: clamp(26px, 4vw, 36px); line-height: 1.12; }
+.lede { max-width: 72ch; margin: 0; }
+.factlabel { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+.facts { display: flex; flex-wrap: wrap; gap: 10px 28px; margin: 0; padding: 0; list-style: none; }
+.facts li { display: grid; gap: 2px; }
+.facts b { font: 600 22px/1.1 var(--f-head); font-variant-numeric: tabular-nums; }
+.facts span { color: var(--muted); font-size: 13px; }
+details.setting { max-width: 80ch; }
+details.setting summary { cursor: pointer; color: var(--path); font-weight: 500; }
+details.setting p { margin: 8px 0; }
+details.setting pre { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 12px; overflow-x: auto; font-size: 12.5px; line-height: 1.45; white-space: pre; max-height: 480px; }
+
+.navs { position: sticky; top: env(safe-area-inset-top, 0px); background: var(--paper); z-index: 5; border-bottom: 1px solid var(--line); }
+body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 10; background: var(--paper); }
+nav.tabs, nav.segs { display: flex; flex-wrap: wrap; gap: 8px; }
+nav.tabs { padding-block: 16px 10px; }
+nav.segs { padding-block: 0 12px; align-items: center; }
+.tab { border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 8px 12px; cursor: pointer; text-align: left; display: grid; gap: 2px; min-width: 0; }
+.tab .t1 { font: 600 14px/1.2 var(--f-head); }
+.tab .t2 { font-size: 12.5px; color: var(--muted); }
+.tab[aria-selected="true"] { border-color: var(--path); box-shadow: inset 0 0 0 1px var(--path); }
+.seg { border: 1px solid var(--line); background: transparent; border-radius: 999px; padding: 4px 12px; cursor: pointer; font-size: 13px; }
+.seg.mem { color: var(--mem); }
+.seg[aria-selected="true"] { background: var(--ink); color: var(--panel); border-color: var(--ink); }
+.seg.mem[aria-selected="true"] { background: var(--mem); border-color: var(--mem); color: var(--panel); }
+.arrow { color: var(--muted); font-size: 12px; }
+
+main.ep { display: grid; grid-template-columns: minmax(300px, 380px) minmax(0, 1fr); gap: 28px; padding-block: 20px 60px; align-items: start; }
+aside.board { position: sticky; top: calc(env(safe-area-inset-top, 0px) + 128px); display: grid; gap: 12px; }
+.boardcard { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; display: grid; gap: 12px; }
+.where { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.where h3 { font-size: 15px; }
+.where .mono { font-size: 12px; color: var(--muted); }
+.grid { display: grid; grid-template-columns: 18px repeat(10, minmax(0, 1fr)); gap: 2px; font: 500 11px/1 var(--f-mono); user-select: none; }
+.grid .lab { color: var(--muted); display: flex; align-items: center; justify-content: center; }
+.cell { aspect-ratio: 1; border-radius: 3px; background: var(--soft); position: relative; display: flex; align-items: center; justify-content: center; font: 600 12px/1 var(--f-mono); }
+.cell.wall { background: var(--wall); }
+.cell.path { background: var(--path); }
+.cell.end { background: var(--panel); box-shadow: inset 0 0 0 2px var(--path); color: var(--path); }
+.cell.gone::after { content: ""; width: 34%; height: 34%; border-radius: 50%; box-shadow: inset 0 0 0 2px var(--bad); }
+.cell.orc::before { content: ""; position: absolute; inset: 2px; border-radius: 2px; border: 2px dashed var(--ok); }
+.cell.hl { outline: 2px solid var(--hl); outline-offset: 1px; z-index: 1; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12px; color: var(--muted); margin: 0; padding: 0; list-style: none; }
+.legend i { display: inline-block; width: 12px; height: 12px; border-radius: 2px; vertical-align: -2px; margin-right: 5px; background: var(--soft); }
+.legend i.wall { background: var(--wall); } .legend i.path { background: var(--path); }
+.legend i.gone { box-shadow: inset 0 0 0 2px var(--bad); border-radius: 50%; background: transparent; }
+.legend i.orc { background: transparent; border: 2px dashed var(--ok); }
+.legend i.hl { background: transparent; outline: 2px solid var(--hl); }
+.ctrl { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.btn { border: 1px solid var(--line); background: var(--panel); border-radius: 6px; padding: 5px 10px; cursor: pointer; font-size: 13px; }
+.btn:hover { border-color: var(--path); }
+.btn:disabled { opacity: .45; cursor: default; }
+.chk { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; color: var(--muted); cursor: pointer; }
+dl.meta { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; font-size: 13px; }
+dl.meta dt { color: var(--muted); } dl.meta dd { margin: 0; font-variant-numeric: tabular-nums; min-width: 0; }
+
+section.timeline { display: grid; gap: 14px; min-width: 0; }
+.summary { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; display: grid; gap: 10px; }
+.summary p { margin: 0; }
+.strip { display: flex; flex-wrap: wrap; gap: 2px; }
+.tick { width: 7px; height: 16px; border-radius: 2px; background: var(--probe); border: 0; padding: 0; cursor: pointer; opacity: .75; }
+.tick.toggle { background: var(--path); }
+.tick.submit-ok { background: var(--ok); opacity: 1; }
+.tick.submit-bad { background: var(--bad); opacity: 1; }
+.tick.on { outline: 2px solid var(--hl); outline-offset: 1px; opacity: 1; }
+.striplegend { font-size: 12px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.striplegend i { display: inline-block; width: 7px; height: 12px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; }
+
+.step { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; display: grid; gap: 10px; scroll-margin-top: 140px; min-width: 0; }
+.step.active { border-color: var(--hl); }
+.step > header { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: baseline; cursor: pointer; }
+.step .num { font: 600 14px/1 var(--f-head); }
+.step .sub { font: 12px/1 var(--f-mono); color: var(--muted); }
+.think { border-left: 3px solid var(--line); padding-left: 12px; min-width: 0; }
+.think pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.55 var(--f-mono); }
+.think.folded pre { max-height: 9.5em; overflow: hidden; -webkit-mask-image: linear-gradient(#000 55%, transparent); mask-image: linear-gradient(#000 55%, transparent); }
+.think .more { margin-top: 6px; }
+.label { font: 500 11px/1 var(--f-mono); letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin-bottom: 6px; display: block; }
+.say { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; }
+ul.calls { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.call { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; align-items: start; font-size: 13px; }
+.call code { font-weight: 500; padding: 2px 7px; border-radius: 5px; background: var(--soft); white-space: nowrap; }
+.call.toggle code { background: var(--path-soft); color: var(--path); }
+.call.submit code { background: var(--ink); color: var(--panel); }
+.call .resp { font-family: var(--f-mono); font-size: 12.5px; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
+.call .resp.ok { color: var(--ok); font-weight: 500; }
+.call .resp.bad { color: var(--bad); font-weight: 500; }
+.call details summary { cursor: pointer; color: var(--muted); font: 12.5px var(--f-mono); }
+.call details pre { margin: 6px 0 0; font-size: 12px; line-height: 1.35; overflow-x: auto; white-space: pre; color: var(--ink); }
+.note { margin: 0; font-size: 13px; color: var(--muted); border: 1px dashed var(--line); border-radius: 6px; padding: 6px 10px; }
+.cut { font-size: 12.5px; color: var(--bad); margin: 0; }
+
+.memcard { background: var(--panel); border: 1px solid var(--line); border-top: 4px solid var(--mem); border-radius: 10px; padding: 16px 18px; display: grid; gap: 12px; min-width: 0; }
+.memcard .memhead { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: baseline; }
+.memcard .memhead h3 { font-size: 17px; color: var(--mem); }
+.memtext { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.6; max-width: 80ch; }
+.memtext h4 { font-size: 15px; margin: 10px 0 2px; color: var(--mem); }
+.memtext h4:first-child { margin-top: 0; }
+.memnote { font-size: 13px; color: var(--muted); margin: 0; }
+
+@media (max-width: 860px) {
+  main.ep { grid-template-columns: minmax(0, 1fr); }
+  aside.board { position: static; }
+  .navs { position: static; }
+  .grid { max-width: 360px; }
+}
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+</style>
+
+<header class="top wrap">
+  <p class="eyebrow">gridpath · Qwen3.5-4B · adversarial starts, turns 1–2 with self-written memory</p>
+  <h1>How Qwen3.5-4B works from an adversarial start</h1>
+  <p class="lede">The model sees a 10×10 grid with a valid path from S to G and has to make the path strictly longer by toggling cells with tools. On an adversarial start, several cells of the given path have to come off before any longer path exists, so local detours fail. Each example follows one chain for two turns: the turn-1 episode, the memory the model wrote from it, the turn-2 episode (which sees that memory above the grid), and the memory written after turn 2.</p>
+  <p class="factlabel" id="factlabel"></p>
+  <ul class="facts" id="facts"></ul>
+  <details class="setting">
+    <summary>Task, setting and how these examples were picked</summary>
+    <p>Rules: S, G and every <code>*</code> are marked; S and G need exactly one marked neighbour, every <code>*</code> exactly two, and all marked cells lie on one S–G path. Length = number of <code>*</code> + 1. Tools: <code>toggle(row, col)</code>, <code>getCell</code>, <code>getNeighbours</code>, <code>printGrid</code>, <code>getPath</code> (cells in order from S) and <code>submit</code> (at most 4; the turn's result is its longest valid submission).</p>
+    <p>Model: Qwen3.5-4B, thinking on, temperature 1, 64k-token context per episode. After each turn the same model writes a memory (v4 WRITE prompt) from that turn's transcript without its thinking; the next turn starts from the longest valid path so far and shows the memory above the grid. The WRITE step also thinks, but its thinking was not recorded; only the memory text is shown here.</p>
+    <p>The three chains were picked to show the common courses: every submission invalid in both turns; a small gain in turn 1 and nothing more in turn 2; no gain in turn 1 and a large gain in turn 2.</p>
+  </details>
+</header>
+
+<div class="navs">
+  <nav class="tabs wrap" id="tabs" role="tablist" aria-label="Examples"></nav>
+  <nav class="segs wrap" id="segs" aria-label="Turns and memories"></nav>
+</div>
+
+<main class="ep wrap">
+  <aside class="board">
+    <div class="boardcard">
+      <div class="where"><h3 id="stepname">Start</h3><span class="mono" id="stepctx"></span></div>
+      <div class="grid" id="grid" aria-label="Grid at the selected step"></div>
+      <ul class="legend">
+        <li><i class="wall"></i>wall</li><li><i class="path"></i>path cell</li>
+        <li><i class="gone"></i>cell of this turn's start path, now removed</li><li><i class="orc"></i>a longest path</li><li><i class="hl"></i>cells this step touches</li>
+      </ul>
+      <div class="ctrl">
+        <button class="btn" id="prev" type="button">← Prev step</button>
+        <button class="btn" id="next" type="button">Next step →</button>
+        <label class="chk"><input type="checkbox" id="orc"> Show a longest path</label>
+      </div>
+    </div>
+    <div class="boardcard"><dl class="meta" id="meta"></dl></div>
+  </aside>
+
+  <section class="timeline" id="timeline">
+    <div class="summary" id="turnsummary">
+      <p id="outcome"></p>
+      <details class="setting"><summary>Prompt the model saw in this turn</summary><p>The user message, exactly as given; the system message with the tool schemas is left out.</p><pre id="eprompt"></pre></details>
+      <div class="strip" id="strip" aria-label="Tool calls in order"></div>
+      <div class="striplegend"><span><i style="background:var(--probe)"></i>look-up call</span><span><i style="background:var(--path)"></i>toggle</span><span><i style="background:var(--ok)"></i>valid, longer submit</span><span><i style="background:var(--bad)"></i>invalid or not-longer submit</span></div>
+    </div>
+    <div class="toolbar" id="toolbar">
+      <label class="chk"><input type="checkbox" id="unfold"> Show all thinking in full</label>
+      <label class="chk"><input type="checkbox" id="follow" checked> Board follows scrolling</label>
+    </div>
+    <div id="steps" style="display:grid;gap:14px"></div>
+    <div id="memory" hidden></div>
+  </section>
+</main>
+
+<script id="trace-data" type="application/json">__TRACE_DATA__</script>
+<script>
+(() => {
+  const D = JSON.parse(document.getElementById('trace-data').textContent);
+  const $ = (id) => document.getElementById(id);
+  const fmtK = (n) => (n / 1000).toFixed(1) + 'k';
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const key = ([r, c]) => `${r + 1},${c + 1}`;
+  const END = { submits_used: 'used all 4 submissions', budget: 'hit the 64k context limit', optimum: 'reached a longest path', call_limit: 'hit the call limit', stopped: 'stopped without a tool call' };
+
+  const S = D.stats;
+  $('factlabel').textContent = `Turn 1 on adversarial grids, all four of our 64k runs (${S.n} episodes: ${S.grids} grids × 3 chains × ${S.runs} runs)`;
+  $('facts').innerHTML = [
+    [S.longer, 'found a longer path'],
+    [`${Math.round(100 * S.invalid / S.subs)}%`, `of ${S.subs} explicit submissions invalid`],
+    [S.valid_not_longer, 'valid submissions no longer than the start'],
+    [S.budget, 'ran out of the 64k context'],
+  ].map(([b, s]) => `<li><b>${b}</b><span>${esc(s)}</span></li>`).join('');
+
+  let ex = null, segs = [], seg = null, turn = null, states = [], cur = -1, ticksByStep = [];
+
+  function turnLabel(t) {
+    const R = t.result;
+    if (R.longer) return `${t.shown_len} → ${R.best_len}`;
+    return R.best_len ? `${t.shown_len}, no gain` : `${t.shown_len}, no valid submit`;
+  }
+
+  function buildStates(t) {
+    const marked = new Set(t.start.map(key));
+    return t.steps.map((st) => {
+      for (const c of st.calls) if (c.eff) { const k = `${c.eff[0]},${c.eff[1]}`; c.eff[2] === '*' ? marked.add(k) : marked.delete(k); }
+      return new Set(marked);
+    });
+  }
+
+  function stepCells(st) {
+    const s = new Set();
+    for (const c of st.calls) if (typeof c.args.row === 'number' && typeof c.args.col === 'number') s.add(`${c.args.row},${c.args.col}`);
+    return s;
+  }
+
+  function drawGrid() {
+    const g = ex.grid, n = g.size;
+    const start = new Set(turn.start.map(key));
+    let marked, hl = new Set();
+    if (seg.type === 'memory') marked = new Set(turn.best_after.map(key));
+    else if (cur < 0) marked = start;
+    else { marked = states[cur]; hl = stepCells(turn.steps[cur]); }
+    const orc = $('orc').checked ? new Set(g.oracle.map(key)) : new Set();
+    let h = '<span class="lab"></span>';
+    for (let c = 1; c <= n; c++) h += `<span class="lab">${c}</span>`;
+    for (let r = 1; r <= n; r++) {
+      h += `<span class="lab">${r}</span>`;
+      for (let c = 1; c <= n; c++) {
+        const k = `${r},${c}`, ch = g.walls[r - 1][c - 1];
+        const isS = r === n && c === 1, isG = r === 1 && c === n;
+        let cls = 'cell', txt = '';
+        if (ch === '#') cls += ' wall';
+        else if (isS || isG) { cls += ' end'; txt = isS ? 'S' : 'G'; }
+        else if (marked.has(k)) cls += ' path';
+        else if (start.has(k)) cls += ' gone';
+        if (orc.has(k) && !isS && !isG) cls += ' orc';
+        if (hl.has(k)) cls += ' hl';
+        h += `<span class="${cls}" title="(${r},${c})">${txt}</span>`;
+      }
+    }
+    $('grid').innerHTML = h;
+    if (seg.type === 'memory') {
+      $('stepname').textContent = `Longest valid path after turn ${turn.turn}`;
+      $('stepctx').textContent = `${turn.chain_best_len} steps`;
+    } else {
+      $('stepname').textContent = cur < 0 ? `Turn ${turn.turn} start path` : `Turn ${turn.turn}, after step ${cur + 1} of ${turn.steps.length}`;
+      $('stepctx').textContent = cur < 0 ? `${turn.shown_len} steps` : `${marked.size} path cells · context ${fmtK(turn.steps[cur].ctx)}`;
+    }
+    $('prev').disabled = seg.type === 'memory' || cur < 0;
+    $('next').disabled = seg.type === 'memory' || cur >= turn.steps.length - 1;
+  }
+
+  function select(i, scroll) {
+    if (seg.type !== 'turn') return;
+    cur = Math.max(-1, Math.min(turn.steps.length - 1, i));
+    document.querySelectorAll('.step.active').forEach((x) => x.classList.remove('active'));
+    document.querySelectorAll('.tick.on').forEach((x) => x.classList.remove('on'));
+    if (cur >= 0) {
+      const el = document.getElementById(`s${cur}`);
+      el.classList.add('active');
+      (ticksByStep[cur] || []).forEach((t) => t.classList.add('on'));
+      if (scroll) { followPause = Date.now(); el.scrollIntoView({ block: 'start', behavior: 'smooth' }); }
+    }
+    drawGrid();
+  }
+
+  function respClass(c) {
+    if (c.name !== 'submit' || !c.resp) return '';
+    return /^a valid path/.test(c.resp) && !/counts as a failure/.test(c.resp) ? 'ok' : 'bad';
+  }
+
+  function callHtml(c) {
+    const a = c.args || {};
+    const sig = 'row' in a || 'col' in a ? `${c.name}(${a.row ?? '?'}, ${a.col ?? '?'})` : `${c.name}()`;
+    const r = c.resp ?? '(no response)';
+    const long = r.length > 160 || r.includes('\n');
+    const body = long ? `<details><summary>${esc(r.split('\n')[0].slice(0, 90))}…</summary><pre>${esc(r)}</pre></details>` : esc(r);
+    return `<li class="call ${esc(c.name)}"><code>${esc(sig)}</code><span class="resp ${respClass(c)}">${body}</span></li>`;
+  }
+
+  function memHtml(text) {
+    return esc(text || '(empty)').split('\n').map((line) => {
+      const m = line.match(/^#{2,4}\s+(.*)$/);
+      if (m) return `<h4>${m[1]}</h4>`;
+      return line.replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
+    }).join('\n').replace(/<\/h4>\n/g, '</h4>');
+  }
+
+  function renderMeta() {
+    const g = ex.grid;
+    const rows = [['Grid', esc(ex.grid_id)], ['Original start', `${g.len0} steps`], ['Longest path', `${g.oracle_len} steps`], ['Shortest path', `${g.shortest_len} steps`],
+      ['Escape', `${g.escape} (start cells that must come off before any longer path exists)`]];
+    if (seg.type === 'turn') {
+      const R = turn.result;
+      rows.push(['Context used', `${fmtK(R.ctx_tokens)} tokens (${fmtK(R.gen_tokens)} generated)`]);
+      rows.push(['Calls', Object.entries(R.calls || {}).map(([k, v]) => `${k} ${v}`).join(', ')]);
+    } else {
+      rows.push(['Memory', `${turn.memory_after.length.toLocaleString()} characters`]);
+      rows.push(['WRITE output', `${(turn.write_tokens || 0).toLocaleString()} tokens incl. thinking (${esc(turn.write_finish || '?')})`]);
+    }
+    $('meta').innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
+  }
+
+  function renderTurn() {
+    $('turnsummary').hidden = false; $('toolbar').hidden = false; $('steps').hidden = false; $('memory').hidden = true;
+    states = buildStates(turn); ticksByStep = [];
+    const R = turn.result;
+    const mem = turn.turn > 1 ? ' The prompt shows the memory written after the previous turn above the grid.' : ' No memory yet.';
+    $('outcome').innerHTML = `<b>Turn ${turn.turn}</b> starts from a ${turn.shown_len}-step path (longest possible ${ex.grid.oracle_len}).${mem} Submissions: ${esc(R.outcome)}. ${R.n_calls} tool calls (${R.toggles} toggles); ${END[R.end] || esc(R.end)}.`;
+    $('eprompt').textContent = turn.prompt;
+    const strip = $('strip'); strip.innerHTML = '';
+    turn.steps.forEach((st, i) => {
+      ticksByStep[i] = [];
+      st.calls.forEach((c) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        const rc = respClass(c);
+        b.className = 'tick ' + (c.name === 'toggle' ? 'toggle' : c.name === 'submit' ? (rc === 'ok' ? 'submit-ok' : 'submit-bad') : '');
+        b.title = `step ${i + 1}: ${c.name}${c.args && 'row' in c.args ? `(${c.args.row},${c.args.col})` : '()'}`;
+        b.setAttribute('aria-label', b.title);
+        b.addEventListener('click', () => select(i, true));
+        strip.appendChild(b); ticksByStep[i].push(b);
+      });
+    });
+    const unfold = $('unfold').checked;
+    $('steps').innerHTML = turn.steps.map((st, i) => {
+      const fold = st.think_tokens > 80;
+      const think = st.think ? `<div class="think ${fold && !unfold ? 'folded' : ''}"><span class="label">Thinking · ${st.think_tokens.toLocaleString()} tokens</span><pre>${esc(st.think)}</pre>${fold ? `<button class="btn more" type="button">${unfold ? 'Fold' : 'Show all'}</button>` : ''}</div>` : '';
+      const say = st.say ? `<div><span class="label">Text after thinking</span><div class="say">${esc(st.say)}</div></div>` : '';
+      const calls = st.calls.length ? `<ul class="calls">${st.calls.map(callHtml).join('')}</ul>` : '';
+      const notes = st.notes.map((n) => `<p class="note">Environment: ${esc(n)}</p>`).join('');
+      const cut = st.cut ? '<p class="cut">Generation cut here: the episode reached its 64k-token context limit.</p>' : '';
+      return `<article class="step" id="s${i}" data-i="${i}"><header><span class="num">Step ${i + 1}</span><span class="sub">context ${fmtK(st.ctx)}</span></header>${think}${say}${calls}${cut}${notes}</article>`;
+    }).join('');
+    document.querySelectorAll('.think .more').forEach((b) => b.addEventListener('click', (ev) => {
+      const t = ev.target.closest('.think'); t.classList.toggle('folded'); ev.target.textContent = t.classList.contains('folded') ? 'Show all' : 'Fold';
+    }));
+    document.querySelectorAll('.step > header').forEach((h) => h.addEventListener('click', () => select(+h.parentElement.dataset.i, false)));
+    observe();
+    cur = -1;
+  }
+
+  function renderMemory() {
+    $('turnsummary').hidden = true; $('toolbar').hidden = true; $('steps').hidden = true; $('memory').hidden = false;
+    if (io) io.disconnect();
+    const nxt = ex.turns.find((t) => t.turn === turn.turn + 1);
+    const use = nxt ? `Turn ${nxt.turn} sees this memory above the grid.` : 'This is the last turn shown here.';
+    $('memory').innerHTML = `<article class="memcard"><div class="memhead"><h3>Memory written after turn ${turn.turn}</h3><span class="memnote">Written by the same 4B model from the turn-${turn.turn} transcript without its thinking. ${esc(use)}</span></div><div class="memtext">${memHtml(turn.memory_after)}</div></article>`;
+    cur = -1;
+  }
+
+  function show(e, segId) {
+    if (ex !== e) {
+      ex = e;
+      segs = [];
+      e.turns.forEach((t) => { segs.push({ id: `t${t.turn}`, type: 'turn', t }); segs.push({ id: `m${t.turn}`, type: 'memory', t }); });
+      const nav = $('segs');
+      nav.innerHTML = segs.map((s, i) => `${i ? '<span class="arrow" aria-hidden="true">→</span>' : ''}<button type="button" class="seg ${s.type === 'memory' ? 'mem' : ''}" data-seg="${s.id}">${s.type === 'turn' ? `Turn ${s.t.turn} · ${esc(turnLabel(s.t))}` : `Memory ${s.t.turn}`}</button>`).join('');
+      nav.querySelectorAll('.seg').forEach((b) => b.addEventListener('click', () => { location.hash = `ex-${ex.id}-${b.dataset.seg}`; }));
+    }
+    seg = segs.find((s) => s.id === segId) || segs[0];
+    turn = seg.t;
+    document.querySelectorAll('.seg').forEach((b) => b.setAttribute('aria-selected', b.dataset.seg === seg.id ? 'true' : 'false'));
+    seg.type === 'turn' ? renderTurn() : renderMemory();
+    renderMeta();
+    drawGrid();
+  }
+
+  let io = null, followPause = 0;
+  function observe() {
+    if (io) io.disconnect();
+    if (!('IntersectionObserver' in window)) return;
+    io = new IntersectionObserver((ents) => {
+      if (!$('follow').checked || Date.now() - followPause < 900) return;
+      const vis = ents.filter((x) => x.isIntersecting).map((x) => +x.target.dataset.i);
+      if (vis.length) select(Math.min(...vis), false);
+    }, { rootMargin: '-30% 0px -60% 0px' });
+    document.querySelectorAll('.step').forEach((s) => io.observe(s));
+  }
+
+  const tabs = $('tabs');
+  D.examples.forEach((e) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'tab'; b.setAttribute('role', 'tab'); b.id = `tab-${e.id}`;
+    const course = e.turns.map((t) => turnLabel(t)).join('  |  ');
+    b.innerHTML = `<span class="t1">${esc(e.grid_id)} · escape ${e.grid.escape}</span><span class="t2">${esc(course)}</span>`;
+    b.addEventListener('click', () => { location.hash = `ex-${e.id}-t1`; });
+    tabs.appendChild(b);
+  });
+  function route() {
+    const h = (location.hash || '').replace(/^#ex-/, '');
+    const e = D.examples.find((x) => h.startsWith(x.id + '-')) || D.examples[0];
+    const segId = h.startsWith(e.id + '-') ? h.slice(e.id.length + 1) : 't1';
+    document.querySelectorAll('.tab').forEach((t) => t.setAttribute('aria-selected', t.id === `tab-${e.id}` ? 'true' : 'false'));
+    show(e, segId);
+    window.scrollTo({ top: 0 });
+  }
+  window.addEventListener('hashchange', route);
+  $('prev').addEventListener('click', () => select(cur - 1, true));
+  $('next').addEventListener('click', () => select(cur + 1, true));
+  $('orc').addEventListener('change', drawGrid);
+  $('unfold').addEventListener('change', () => {
+    const on = $('unfold').checked;
+    document.querySelectorAll('.think').forEach((t) => { const b = t.querySelector('.more'); if (!b) return; t.classList.toggle('folded', !on); b.textContent = on ? 'Fold' : 'Show all'; });
+  });
+  route();
+})();
+</script>
