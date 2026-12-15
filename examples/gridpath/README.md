@@ -26,7 +26,7 @@ The environment text (prompt, tool results, submit feedback, nudges) reproduces 
 | `tests/` | Unit & replay tests (`test_grid_env.py`, `test_gridpath_advantage.py`, `test_replay_traces.py`, `dryrun_rollout.py`) |
 | `notes/` | Experiment analyses (`HELDOUT_6X6_32K_CASE_STUDY.md`, `RIME_R2_ANALYSIS_1203.md`, `BENCHMARK_SURVEY_1203*.md`) & plotting/viewer builders |
 
-> Generated datasets (`data/`), logs (`logs/`), plots (`notes/figs/`), and standalone HTML viewers (`notes/*.html`) are git-ignored; regenerate them with the scripts above.
+> Logs (`logs/`), plots (`notes/figs/`), and standalone HTML viewers (`notes/*.html`) are git-ignored; synthetic `6x6`/`8x8`/`10x10` datasets and train/held-out streams are checked in under `data/`.
 
 ## RIME Training & Advantage Modes
 

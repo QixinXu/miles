@@ -1,7 +1,6 @@
 logs/
 __pycache__/
 .ruff_cache/
-data/
 notes/figs/
 notes/*.html
 notes/*.png
