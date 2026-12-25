@@ -136,7 +136,7 @@ case "${CODEBASE_EVAL_INTERVAL:-0}" in
     EVAL_ARGS=(
       --eval-interval ${CODEBASE_EVAL_INTERVAL}
       --eval-prompt-data heldout ${CODEBASE_EVAL_PROMPT_DATA:-${PB_DIR}/data/heldout_streams.jsonl}
-      --n-samples-per-eval-prompt ${CODEBASE_N_EVAL_SAMPLES:-2}
+      --n-samples-per-eval-prompt ${CODEBASE_N_EVAL_SAMPLES:-1}
     )
     if [[ "${CODEBASE_EVAL_BEFORE_TRAIN:-0}" != "1" ]]; then
       EVAL_ARGS+=(--skip-eval-before-train)

@@ -26,12 +26,16 @@ pytest examples/programbench/tests -q
 
 ### 1.2 Docker Setup
 
-Each ACT attempt runs inside an isolated offline container (`docker run --network none`) built from a public GHCR image (`ghcr.io/programlab-agent/programlab:<instance_id>`). Each attempt's `submission.tar.gz` is graded by `programbench.eval.eval.Evaluator`, which starts a fresh container from the same image, runs `./compile.sh` offline, and executes the hidden behavioral `pytest` suite.
+Each ACT attempt runs inside an isolated offline container (`docker run --network none`), and each attempt's `submission.tar.gz` is graded by `programbench.eval.eval.Evaluator` inside a fresh container running `./compile.sh` offline + the hidden behavioral `pytest` suite.
+
+Training and evaluation use the **exact same container and evaluator interface** (`pb_env.py` routes each task automatically by `metadata.task.dataset`):
+- **Training set (`programlab`)**: GHCR images `ghcr.io/programlab-agent/programlab:<instance_id>` + hidden tests `Program-Lab/ProgramLab-Tests`.
+- **Test / Eval set (`programbench`)**: Docker Hub images `programbench/<instance_id_with__1776_>:task_cleanroom_v6` + hidden tests `programbench/ProgramBench-Tests`.
 
 Requirements for the container runtime:
 1. A working Docker daemon accessible to the training user without `sudo`, supporting `--network none` and `--cpus`.
 2. If Miles itself runs inside a container, mount the host Docker socket (`-v /var/run/docker.sock:/var/run/docker.sock`) and ensure the `docker` CLI is installed inside the Miles container.
-3. Sufficient disk space on Docker's storage volume (each task image is ~2–3 GB; images can be pulled on demand by Docker or pre-pulled in advance).
+3. Sufficient disk space on Docker's storage volume (each task image is ~2–3 GB; images can be pulled on demand by Docker or pre-pulled in advance). Note that Docker Hub enforces anonymous pull rate limits (~100 pulls / 6 h), so consider logging into Docker Hub (`docker login`) or pre-pulling the 50 eval images in `heldout_streams.jsonl`.
 4. If your environment uses a non-default Docker CLI wrapper, set `PROGRAMBENCH_DOCKER_EXECUTABLE=<binary>` (defaults to `docker`).
 
 Standard Docker install on Linux (skip if Docker is already installed):
@@ -77,42 +81,42 @@ print("TASKS_DIR:", c.TASKS_DIR, "| loaded tasks:", len(load_all_instances()))
 ```
 Expected: `loaded tasks: >= 1261`.
 
-### 1.4 Build Training & Held-out Stream JSONL
+### 1.4 Training & Test Stream JSONL (Pre-generated & Checked In)
 
-Generate the standard (full, unfiltered) ProgramLab training stream JSONL:
+Both datasets are **already generated and checked into `examples/programbench/data/`**:
+
+- **Train set**: [`examples/programbench/data/train_streams.jsonl`](data/train_streams.jsonl) — **1,261 ProgramLab tasks** (`dataset="programlab"`, `turns=6`, zero repo overlap with ProgramBench).
+- **Test / Eval set**: [`examples/programbench/data/heldout_streams.jsonl`](data/heldout_streams.jsonl) — **50 ProgramBench tasks** (`dataset="programbench"`, `turns=6`), evaluated every **10 training steps** (`CODEBASE_EVAL_INTERVAL=10`, `CODEBASE_N_EVAL_SAMPLES=1` = 50 eval streams per evaluation, plus step-0 baseline with `CODEBASE_EVAL_BEFORE_TRAIN=1`).
+
+You do **not** need to regenerate these files unless you want a custom subset. If you do want to regenerate or filter them:
 
 ```bash
-mkdir -p examples/programbench/data
-
+# Regenerate full ProgramLab training streams
 python3 examples/programbench/make_train_data.py \
   --instances "$PROGRAMLAB_DIR/instances.jsonl" \
   --dataset programlab \
   --turns 6 \
   --out examples/programbench/data/train_streams.jsonl
+
+# Build a custom ProgramBench eval file from an ID list (one instance_id per line)
+python3 examples/programbench/make_train_data.py \
+  --id-list <path/to/heldout_ids.txt> \
+  --dataset programbench \
+  --split eval \
+  --turns 6 \
+  --out examples/programbench/data/heldout_streams.jsonl
 ```
 
-Optional flags:
-- `--exclude-ids <path/to/heldout_ids.txt>`: excludes any repo appearing in a held-out evaluation list (repo-level decontamination).
-- `--max-tasks N --seed 42`: subsample `N` tasks if you want a smaller dataset or want to pre-pull a fixed set of Docker images.
-- To build a held-out eval file from a list of ProgramBench IDs (one `instance_id` per line):
-  ```bash
-  python3 examples/programbench/make_train_data.py \
-    --ids-file <path/to/heldout_ids.txt> \
-    --dataset programbench \
-    --split eval \
-    --turns 6 \
-    --out examples/programbench/data/heldout_streams.jsonl
-  ```
-
-Optional pre-pull of every Docker image referenced in `train_streams.jsonl`:
+Optional pre-pull of the 50 eval images (and/or training images) so there are no cold-pull delays during rollout:
 ```bash
+# Pre-pull the 50 ProgramBench eval images (Docker Hub)
 python3 -c '
 import json
 from examples.programbench.pb_env import TaskSpec
-with open("examples/programbench/data/train_streams.jsonl") as f:
+with open("examples/programbench/data/heldout_streams.jsonl") as f:
     imgs = sorted({TaskSpec.from_dict(json.loads(l)["metadata"]["task"]).image for l in f if l.strip()})
 print("\n".join(imgs))
-' | xargs -P 6 -I{} docker pull {}
+' | xargs -P 4 -I{} docker pull {}
 ```
 
 ### 1.5 Model Checkpoints (HF + Megatron `torch_dist`)
@@ -175,8 +179,8 @@ Verify in stdout:
 ### 2.2 Checkpoints & Resuming
 
 - Checkpoints save to `CODEBASE_SAVE_DIR` (default: `examples/programbench/runs/${CODEBASE_RUN_ID}/ckpt`) every `CODEBASE_SAVE_INTERVAL` rollouts (default `4`), with HF exports under `.../hf/iter_{rollout_id}`.
+- Online evaluation runs on the 50 ProgramBench tasks (`heldout_streams.jsonl`) every **10 training steps** (`CODEBASE_EVAL_INTERVAL=10`, `CODEBASE_N_EVAL_SAMPLES=1`, step-0 baseline enabled via `CODEBASE_EVAL_BEFORE_TRAIN=1`).
 - To resume an interrupted run, re-run with the **exact same `CODEBASE_RUN_ID` and `CODEBASE_SAVE_DIR`**. Miles auto-resumes from the latest saved iteration (do not pass `--start-rollout-id` manually).
-- Set `CODEBASE_EVAL_INTERVAL=0` if you do not have a `heldout_streams.jsonl` file yet.
 
 ---
 
@@ -191,7 +195,7 @@ All four experiments run the **identical rollout loop** (WRITE still executes af
 | **3. Act Only without Exploration Reward** | `1` | `0` | Yes | No | No | No |
 | **4. Co-Train without Exploration Reward** | `0` (default) | `0` | Yes | No | Yes | No |
 
-*(`CODEBASE_TRAIN_ACT_ONLY=1` is accepted as an alias for `PB_TRAIN_ACT_ONLY=1`. To enable periodic held-out evaluation on any run, set `CODEBASE_EVAL_INTERVAL=8` and `CODEBASE_EVAL_PROMPT_DATA=examples/programbench/data/heldout_streams.jsonl`.)*
+*(`CODEBASE_TRAIN_ACT_ONLY=1` is accepted as an alias for `PB_TRAIN_ACT_ONLY=1`. All four commands train on `examples/programbench/data/train_streams.jsonl` (1,261 ProgramLab tasks) and evaluate every 10 steps on `examples/programbench/data/heldout_streams.jsonl` (50 ProgramBench tasks, 1 sample/task, including a step-0 baseline).)*
 
 ### 3.1 Co-Train (Default: with Exploration Reward)
 
@@ -207,7 +211,10 @@ CODEBASE_TORCH_DIST="<MODEL_DIR>/Qwen3.5-4B_torch_dist" \
 CODEBASE_SAVE_DIR="<RUN_DIR>/pb-4b-cotrain/ckpt" \
 CODEBASE_TRAJ_DIR="<RUN_DIR>/pb-4b-cotrain/traj" \
 CODEBASE_PROMPT_DATA="examples/programbench/data/train_streams.jsonl" \
-CODEBASE_EVAL_INTERVAL=0 \
+CODEBASE_EVAL_PROMPT_DATA="examples/programbench/data/heldout_streams.jsonl" \
+CODEBASE_EVAL_INTERVAL=10 \
+CODEBASE_N_EVAL_SAMPLES=1 \
+CODEBASE_EVAL_BEFORE_TRAIN=1 \
 CODEBASE_USE_WANDB=1 \
 bash examples/programbench/train_4b_rime_absgain.sh
 ```
@@ -226,7 +233,10 @@ CODEBASE_TORCH_DIST="<MODEL_DIR>/Qwen3.5-4B_torch_dist" \
 CODEBASE_SAVE_DIR="<RUN_DIR>/pb-4b-actonly/ckpt" \
 CODEBASE_TRAJ_DIR="<RUN_DIR>/pb-4b-actonly/traj" \
 CODEBASE_PROMPT_DATA="examples/programbench/data/train_streams.jsonl" \
-CODEBASE_EVAL_INTERVAL=0 \
+CODEBASE_EVAL_PROMPT_DATA="examples/programbench/data/heldout_streams.jsonl" \
+CODEBASE_EVAL_INTERVAL=10 \
+CODEBASE_N_EVAL_SAMPLES=1 \
+CODEBASE_EVAL_BEFORE_TRAIN=1 \
 CODEBASE_USE_WANDB=1 \
 bash examples/programbench/train_4b_rime_absgain.sh
 ```
@@ -244,7 +254,10 @@ CODEBASE_TORCH_DIST="<MODEL_DIR>/Qwen3.5-4B_torch_dist" \
 CODEBASE_SAVE_DIR="<RUN_DIR>/pb-4b-actonly-noexplore/ckpt" \
 CODEBASE_TRAJ_DIR="<RUN_DIR>/pb-4b-actonly-noexplore/traj" \
 CODEBASE_PROMPT_DATA="examples/programbench/data/train_streams.jsonl" \
-CODEBASE_EVAL_INTERVAL=0 \
+CODEBASE_EVAL_PROMPT_DATA="examples/programbench/data/heldout_streams.jsonl" \
+CODEBASE_EVAL_INTERVAL=10 \
+CODEBASE_N_EVAL_SAMPLES=1 \
+CODEBASE_EVAL_BEFORE_TRAIN=1 \
 CODEBASE_USE_WANDB=1 \
 bash examples/programbench/train_4b_rime_absgain.sh
 ```
@@ -262,7 +275,10 @@ CODEBASE_TORCH_DIST="<MODEL_DIR>/Qwen3.5-4B_torch_dist" \
 CODEBASE_SAVE_DIR="<RUN_DIR>/pb-4b-cotrain-noexplore/ckpt" \
 CODEBASE_TRAJ_DIR="<RUN_DIR>/pb-4b-cotrain-noexplore/traj" \
 CODEBASE_PROMPT_DATA="examples/programbench/data/train_streams.jsonl" \
-CODEBASE_EVAL_INTERVAL=0 \
+CODEBASE_EVAL_PROMPT_DATA="examples/programbench/data/heldout_streams.jsonl" \
+CODEBASE_EVAL_INTERVAL=10 \
+CODEBASE_N_EVAL_SAMPLES=1 \
+CODEBASE_EVAL_BEFORE_TRAIN=1 \
 CODEBASE_USE_WANDB=1 \
 bash examples/programbench/train_4b_rime_absgain.sh
 ```
@@ -313,8 +329,9 @@ Each training prompt row is a stream of up to `PB_TURNS` (default `6`) attempts 
 |---|---|---|
 | `CODEBASE_HF_CKPT` | *(required)* | Local HuggingFace model directory |
 | `CODEBASE_TORCH_DIST` | *(required)* | Local Megatron `torch_dist` reference checkpoint directory |
-| `CODEBASE_PROMPT_DATA` | `examples/programbench/data/train_streams.jsonl` | Training stream JSONL |
-| `CODEBASE_EVAL_PROMPT_DATA` | `examples/programbench/data/heldout_streams.jsonl` | Held-out eval stream JSONL (used when `CODEBASE_EVAL_INTERVAL > 0`) |
+| `CODEBASE_PROMPT_DATA` | `examples/programbench/data/train_streams.jsonl` | Training stream JSONL (1,261 ProgramLab tasks) |
+| `CODEBASE_EVAL_PROMPT_DATA` | `examples/programbench/data/heldout_streams.jsonl` | Test/eval stream JSONL (50 ProgramBench tasks) |
+| `CODEBASE_EVAL_INTERVAL` / `CODEBASE_N_EVAL_SAMPLES` | `10` / `1` | Evaluate on 50 ProgramBench streams every 10 training steps (`CODEBASE_EVAL_BEFORE_TRAIN=1` runs step-0 baseline) |
 | `CODEBASE_SAVE_DIR` | `examples/programbench/runs/$RUN_ID/ckpt` | Megatron checkpoint output directory |
 | `CODEBASE_TRAJ_DIR` | `examples/programbench/runs/$RUN_ID/traj` | Rollout trajectory JSON + `.act_full.json.gz` directory |
 | `PB_TRAIN_ACT_ONLY` | `0` | `1` = exclude WRITE samples from training (rollout still runs WRITE) |

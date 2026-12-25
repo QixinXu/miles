@@ -436,14 +436,16 @@ def evaluate_submission(
         )
 
     # Configure ProgramBench module constants for this task's dataset (ProgramLab vs ProgramBench).
-    # We update both os.environ and the imported constants module under a lock because
-    # programbench.constants binds DOCKER_ORG / HF_REPO_ID / DOCKER_EXECUTABLE at import time.
+    # We update os.environ AND every module that imported DOCKER_ORG / HF_REPO_ID /
+    # DOCKER_EXECUTABLE by value at import time (including blob_store.HF_REPO_ID and
+    # eval.DOCKER_EXECUTABLE), serialized under _EVAL_ENV_LOCK so ProgramLab train and
+    # ProgramBench eval can coexist cleanly in the same worker process.
     with _EVAL_ENV_LOCK:
         os.environ["PROGRAMBENCH_DOCKER_ORG"] = task.docker_org
         os.environ["PROGRAMBENCH_HF_REPO"] = task.hf_repo
         import programbench.constants as pb_const
         import programbench.eval.eval as pb_eval
-        from programbench.utils.blob_store import get_blob_dir
+        import programbench.utils.blob_store as pb_blob_store
         from programbench.utils.load_data import (
             get_active_branches,
             get_expected_tests,
@@ -454,6 +456,7 @@ def evaluate_submission(
 
         pb_const.DOCKER_ORG = task.docker_org
         pb_const.HF_REPO_ID = task.hf_repo
+        pb_blob_store.HF_REPO_ID = task.hf_repo
         pb_const.DOCKER_EXECUTABLE = os.environ.get("PROGRAMBENCH_DOCKER_EXECUTABLE", pb_const.DOCKER_EXECUTABLE)
         pb_eval.DOCKER_EXECUTABLE = pb_const.DOCKER_EXECUTABLE
 
@@ -461,7 +464,7 @@ def evaluate_submission(
         if task.instance_id not in all_instances:
             raise KeyError(
                 f"Task {task.instance_id!r} not found in programbench TASKS_DIR ({pb_const.TASKS_DIR}). "
-                "For ProgramLab tasks, run ProgramLab/setup.sh to unpack tasks.tar.gz into TASKS_DIR."
+                "For ProgramLab tasks, unpack tasks.tar.gz into TASKS_DIR."
             )
         inst = all_instances[task.instance_id]
         active_branches = get_active_branches(inst)
@@ -470,7 +473,7 @@ def evaluate_submission(
         ignored = get_ignored_tests(inst)
         ignored_branches = get_ignored_branches(inst)
         expected = get_expected_tests(inst)
-        blob_dir = get_blob_dir(task.instance_id)
+        blob_dir = pb_blob_store.get_blob_dir(task.instance_id)
 
     eval_image_name, eval_image_tag = task.evaluator_image_and_tag
     evaluator = pb_eval.Evaluator(
