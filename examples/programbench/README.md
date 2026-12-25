@@ -17,7 +17,7 @@ This README is a complete operator handoff guide covering:
 ### 1.1 Hardware & Base Software
 
 - **GPU node**: 8× H100 / A100 80 GB (single-node colocated SGLang rollout + Megatron training; 4× 80 GB also works with `CODEBASE_NGPU=4 CODEBASE_TP=2`).
-- **Disk**: Fast local NVMe/SSD (e.g., `/tmp` or `/scratch`) with **at least 300–600 GB free** for task container images (~2.5 GB per image), model checkpoints, and rollout trajectories. **Do not store container images or checkpoints under a small NFS `$HOME`.**
+- **Disk**: Fast storage volume with **at least 300–600 GB free** for task container images (~2.5 GB per image), model checkpoints, and rollout trajectories (avoid storing large images/checkpoints on a small-quota home directory).
 - **Miles environment**: Run inside the standard Miles Megatron + SGLang environment (Docker image or Apptainer `.sif`), then install `programbench==1.2.4` inside that Python environment:
 
 ```bash
@@ -48,12 +48,12 @@ Choose **Option A** (standard Docker) if you have root/docker-group access on a 
    sudo usermod -aG docker "$USER"
    newgrp docker
    ```
-2. **Point Docker storage to fast local SSD/NVMe** (avoids filling root `/` partition):
+2. **Point Docker storage to a large fast disk** (optional, recommended if `/` has limited space):
    ```bash
-   sudo mkdir -p /etc/docker /scratch/docker-data
+   sudo mkdir -p /etc/docker /path/to/docker-data
    sudo tee /etc/docker/daemon.json >/dev/null <<'EOF'
    {
-     "data-root": "/scratch/docker-data",
+     "data-root": "/path/to/docker-data",
      "storage-driver": "overlay2"
    }
    EOF
@@ -88,14 +88,14 @@ When `docker.sock` is root-only and rootless `dockerd` cannot run (no `subuid` r
    export PATH="/path/to/pbench_eval:$PATH"
    export PROGRAMBENCH_DOCKER_EXECUTABLE=pbdocker
    ```
-2. Point `enroot` caches to node-local `/tmp` (never NFS `$HOME`):
+2. Point `enroot` caches to a fast storage directory on your cluster:
    ```bash
-   export ENROOT_CACHE_PATH="/tmp/${USER}/pb/enroot/cache"
-   export ENROOT_DATA_PATH="/tmp/${USER}/pb/enroot/data"
-   export ENROOT_RUNTIME_PATH="/tmp/${USER}/pb/enroot/runtime"
-   mkdir -p "$ENROOT_CACHE_PATH" "$ENROOT_DATA_PATH" "$ENROOT_RUNTIME_PATH" "/tmp/${USER}/pb/enroot/images"
+   export ENROOT_CACHE_PATH="/path/to/enroot/cache"
+   export ENROOT_DATA_PATH="/path/to/enroot/data"
+   export ENROOT_RUNTIME_PATH="/path/to/enroot/runtime"
+   mkdir -p "$ENROOT_CACHE_PATH" "$ENROOT_DATA_PATH" "$ENROOT_RUNTIME_PATH"
    ```
-3. Pre-import `.sqsh` images onto node-local `/tmp` with `pbdocker pull <image>` (parallel `xargs -P 6`). Once cached locally, `pbdocker exec` overhead is ~0.2 s per command.
+3. Pre-import `.sqsh` images into your enroot image directory with `pbdocker pull <image>` (parallel `xargs -P 6`). Once cached locally, `pbdocker exec` overhead is ~0.2 s per command.
 4. `train_4b_rime_absgain.sh` automatically selects `docker` if `docker info` succeeds, and falls back to `pbdocker` if `pbdocker` is on `PATH`. You can always override explicitly with `PROGRAMBENCH_DOCKER_EXECUTABLE=docker` or `pbdocker`.
 
 ---
@@ -107,10 +107,11 @@ When `docker.sock` is root-only and rootless `dockerd` cannot run (no `subuid` r
 ProgramLab provides 1,261 training tasks (205 `easy`, 888 `medium`, 168 `hard`) in native ProgramBench format:
 
 ```bash
-export HF_HOME="/tmp/${USER}/pb/hf"
+# Optional: set HF_HOME if your cluster stores HuggingFace caches in a custom directory
+# export HF_HOME="/path/to/hf_cache"
 
-git clone https://github.com/programlab-agent/ProgramLab /tmp/${USER}/ProgramLab
-bash /tmp/${USER}/ProgramLab/setup.sh
+git clone https://github.com/programlab-agent/ProgramLab /path/to/ProgramLab
+bash /path/to/ProgramLab/setup.sh
 ```
 
 `setup.sh` unpacks `tasks.tar.gz` into `programbench.constants.TASKS_DIR` and configures access to `Program-Lab/ProgramLab-Tests`.
@@ -124,7 +125,7 @@ mkdir -p examples/programbench/data
 
 # Training streams: ProgramLab easy tier (205 tasks, repo-decontaminated against ProgramBench)
 python3 examples/programbench/make_train_data.py \
-  --instances /tmp/${USER}/ProgramLab/instances.jsonl \
+  --instances /path/to/ProgramLab/instances.jsonl \
   --dataset programlab \
   --difficulty easy \
   --exclude-ids /path/to/programbench_ids.txt \
@@ -144,16 +145,16 @@ Useful filters on `make_train_data.py`: `--language go,rs,cpp`, `--max-loc 3000`
 
 ### 2.3 Model Checkpoints (HF + Megatron `torch_dist`)
 
-Megatron requires both the HuggingFace checkpoint (`CODEBASE_HF_CKPT`) and a Megatron `torch_dist` reference copy (`CODEBASE_TORCH_DIST`) for KL regularization:
+Megatron requires both the HuggingFace checkpoint (`CODEBASE_HF_CKPT`) and a Megatron `torch_dist` reference copy (`CODEBASE_TORCH_DIST`) for KL regularization (both env vars are required by the launcher):
 
 ```bash
-export CODEBASE_HF_CKPT="/tmp/${USER}/models/Qwen3.5-4B"
-export CODEBASE_TORCH_DIST="/tmp/${USER}/models/Qwen3.5-4B_torch_dist"
+export CODEBASE_HF_CKPT="/path/to/models/Qwen3.5-4B"
+export CODEBASE_TORCH_DIST="/path/to/models/Qwen3.5-4B_torch_dist"
 
 # 1. Download HF weights (if not already present)
 huggingface-cli download Qwen/Qwen3.5-4B --local-dir "$CODEBASE_HF_CKPT"
 
-# 2. Convert HF -> Megatron torch_dist once per node (~10-15 min on 1 GPU)
+# 2. Convert HF -> Megatron torch_dist once (~10-15 min on 1 GPU)
 source scripts/models/qwen3.5-4B.sh
 PYTHONPATH=/root/Megatron-LM python3 tools/convert_hf_to_torch_dist.py \
   "${MODEL_ARGS[@]}" \
@@ -188,19 +189,19 @@ Always verify the full loop (SGLang generation -> container execution -> `./comp
 
 ```bash
 SMOKE=1 \
-CODEBASE_HF_CKPT="/tmp/${USER}/models/Qwen3.5-4B" \
-CODEBASE_TORCH_DIST="/tmp/${USER}/models/Qwen3.5-4B_torch_dist" \
+CODEBASE_HF_CKPT="/path/to/models/Qwen3.5-4B" \
+CODEBASE_TORCH_DIST="/path/to/models/Qwen3.5-4B_torch_dist" \
 CODEBASE_PROMPT_DATA="examples/programbench/data/train_streams.jsonl" \
 bash examples/programbench/train_4b_rime_absgain.sh
 ```
 
 Check the stdout banner and `[pb_progress]` / `[programbench_advantage]` / `[pb_filter]` lines:
 - Banner confirms active mode: `act_only=... beta=... mode=abs_gain docker=...`
-- Trajectories are saved under `${CODEBASE_TRAJ_DIR:-/tmp/${USER}/runs/${CODEBASE_RUN_ID}/traj}/rollout_<id>/`.
+- Trajectories are saved under `${CODEBASE_TRAJ_DIR:-examples/programbench/runs/${CODEBASE_RUN_ID}/traj}/rollout_<id>/`.
 
 ### Step 2: Checkpoints & Resuming
 
-- Checkpoints save to `CODEBASE_SAVE_DIR` (default `/tmp/${USER}/runs/${CODEBASE_RUN_ID}/ckpt`) every `CODEBASE_SAVE_INTERVAL` rollouts (default `4`), plus HF exports under `.../hf/iter_{rollout_id}`.
+- Checkpoints save to `CODEBASE_SAVE_DIR` (default `examples/programbench/runs/${CODEBASE_RUN_ID}/ckpt`, override to any storage path on your cluster) every `CODEBASE_SAVE_INTERVAL` rollouts (default `4`), plus HF exports under `.../hf/iter_{rollout_id}`.
 - To resume an interrupted run, simply re-run the **exact same command with the same `CODEBASE_RUN_ID` / `CODEBASE_SAVE_DIR`** (Miles auto-detects the latest checkpoint; do **not** pass `--start-rollout-id` manually).
 
 ---
@@ -227,8 +228,10 @@ CODEBASE_RUN_ID="pb-4b-cotrain-explore" \
 PB_TRAIN_ACT_ONLY=0 \
 CODEBASE_ACT_EXPLORE_BETA=0.3 \
 PB_JUDGE_API_KEY="$OPENAI_API_KEY" \
-CODEBASE_HF_CKPT="/tmp/${USER}/models/Qwen3.5-4B" \
-CODEBASE_TORCH_DIST="/tmp/${USER}/models/Qwen3.5-4B_torch_dist" \
+CODEBASE_HF_CKPT="/path/to/models/Qwen3.5-4B" \
+CODEBASE_TORCH_DIST="/path/to/models/Qwen3.5-4B_torch_dist" \
+CODEBASE_SAVE_DIR="/path/to/runs/pb-4b-cotrain-explore/ckpt" \
+CODEBASE_TRAJ_DIR="/path/to/runs/pb-4b-cotrain-explore/traj" \
 CODEBASE_PROMPT_DATA="examples/programbench/data/train_streams.jsonl" \
 CODEBASE_EVAL_PROMPT_DATA="examples/programbench/data/heldout_streams.jsonl" \
 CODEBASE_USE_WANDB=1 \
@@ -245,8 +248,10 @@ WRITE still runs after every attempt so memory is carried across turns identical
 CODEBASE_RUN_ID="pb-4b-actonly" \
 PB_TRAIN_ACT_ONLY=1 \
 CODEBASE_ACT_EXPLORE_BETA=0 \
-CODEBASE_HF_CKPT="/tmp/${USER}/models/Qwen3.5-4B" \
-CODEBASE_TORCH_DIST="/tmp/${USER}/models/Qwen3.5-4B_torch_dist" \
+CODEBASE_HF_CKPT="/path/to/models/Qwen3.5-4B" \
+CODEBASE_TORCH_DIST="/path/to/models/Qwen3.5-4B_torch_dist" \
+CODEBASE_SAVE_DIR="/path/to/runs/pb-4b-actonly/ckpt" \
+CODEBASE_TRAJ_DIR="/path/to/runs/pb-4b-actonly/traj" \
 CODEBASE_PROMPT_DATA="examples/programbench/data/train_streams.jsonl" \
 CODEBASE_EVAL_PROMPT_DATA="examples/programbench/data/heldout_streams.jsonl" \
 CODEBASE_USE_WANDB=1 \
@@ -262,8 +267,10 @@ CODEBASE_RUN_ID="pb-4b-actonly-explore" \
 PB_TRAIN_ACT_ONLY=1 \
 CODEBASE_ACT_EXPLORE_BETA=0.3 \
 PB_JUDGE_API_KEY="$OPENAI_API_KEY" \
-CODEBASE_HF_CKPT="/tmp/${USER}/models/Qwen3.5-4B" \
-CODEBASE_TORCH_DIST="/tmp/${USER}/models/Qwen3.5-4B_torch_dist" \
+CODEBASE_HF_CKPT="/path/to/models/Qwen3.5-4B" \
+CODEBASE_TORCH_DIST="/path/to/models/Qwen3.5-4B_torch_dist" \
+CODEBASE_SAVE_DIR="/path/to/runs/pb-4b-actonly-explore/ckpt" \
+CODEBASE_TRAJ_DIR="/path/to/runs/pb-4b-actonly-explore/traj" \
 CODEBASE_PROMPT_DATA="examples/programbench/data/train_streams.jsonl" \
 CODEBASE_EVAL_PROMPT_DATA="examples/programbench/data/heldout_streams.jsonl" \
 CODEBASE_USE_WANDB=1 \
@@ -312,7 +319,9 @@ Each stream runs up to $T$ attempts (`PB_TURNS`, default `6`) on one target prog
 | `CODEBASE_ROLLOUT_BATCH_SIZE` / `CODEBASE_N_SAMPLES` | `2` / `8` | Prompts per rollout × sibling streams per prompt (= 16 concurrent streams) |
 | `CODEBASE_EVAL_INTERVAL` | `8` | Held-out eval cadence (`0` disables periodic eval) |
 | `PROGRAMBENCH_DOCKER_EXECUTABLE` | auto (`docker` / `pbdocker`) | Container CLI binary |
-| `PB_LOCAL_ROOT` | `/tmp/$USER` | Base directory for default ckpts, trajectories, HF cache, and temp tars |
+| `CODEBASE_HF_CKPT` / `CODEBASE_TORCH_DIST` | *(required)* | Local HF model directory and Megatron `torch_dist` directory |
+| `CODEBASE_SAVE_DIR` / `CODEBASE_TRAJ_DIR` | `examples/programbench/runs/$RUN_ID/{ckpt,traj}` | Output paths for checkpoints and rollout trajectories |
+| `PB_WORK_TMPDIR` | `$TMPDIR` / OS default | Scratch directory for transient per-turn submission tarballs |
 
 ### Repository Layout
 
@@ -333,6 +342,6 @@ Each stream runs up to $T$ attempts (`PB_TURNS`, default `6`) on one target prog
 ### Common Troubleshooting
 
 - **CPU oversubscription / command timeouts**: With `CODEBASE_ROLLOUT_BATCH_SIZE=2` and `CODEBASE_N_SAMPLES=8`, up to 16 containers run concurrently. Lower `PB_CONTAINER_CPUS` / `PB_EVAL_CPUS` (e.g., to `4`) on nodes with fewer than 128 CPU cores.
-- **Disk fills up during long runs**: Container layers, temp tarballs (`PB_WORK_TMPDIR`), and checkpoints grow over time. Run `docker system prune -f` between runs (keeping pre-pulled images) and make sure `PB_LOCAL_ROOT` points to a large local NVMe volume.
+- **Disk fills up during long runs**: Container layers, transient submission tarballs (`PB_WORK_TMPDIR`), and checkpoints grow over time. Run `docker system prune -f` between runs (keeping pre-pulled images) and set `CODEBASE_SAVE_DIR`, `CODEBASE_TRAJ_DIR`, and `PB_WORK_TMPDIR` to a storage volume with plenty of free space.
 - **Judge API warnings (`judge coverage X/Y`)**: The judge is non-fatal by design—transient HTTP/timeout failures degrade gracefully without crashing training. Verify `PB_JUDGE_API_KEY` and `PB_JUDGE_MODEL` (for OpenAI `gpt-5.1`, keep `PB_JUDGE_REASONING_EFFORT=none`).
 - **Stale containers after a crash**: On standard Docker, stop leftover containers with `docker ps -q --filter ancestor=... | xargs -r docker rm -f`; on `pbdocker`/enroot, run `pbdocker sweep`.

@@ -1,4 +1,5 @@
 logs/
+runs/
 data/*.jsonl
 __pycache__/
 *.pyc
