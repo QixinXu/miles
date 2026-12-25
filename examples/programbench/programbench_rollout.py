@@ -75,6 +75,7 @@ def episode_config(meta: dict[str, Any]) -> SimpleNamespace:
         implicit_submit=_env_flag("PB_IMPLICIT_SUBMIT", False),
         write_window=int(_env("PB_WRITE_WINDOW", "3")),
         write_bonus=float(_env("PB_WRITE_FORMAT_BONUS", "0.1")),
+        train_act_only=_env_flag("PB_TRAIN_ACT_ONLY", False) or _env_flag("CODEBASE_TRAIN_ACT_ONLY", False),
         obs_max_chars=int(_env("PB_OBS_MAX_CHARS", "10000")),
         allow_unconfigured_prompts=_env_flag("PB_ALLOW_UNCONFIGURED_PROMPTS", False),
     )
@@ -612,7 +613,7 @@ async def run_stream(
                 "stream_uid": f"{seed.group_index}:{seed.index}",
             }
 
-    if not evaluation and write_points:
+    if not evaluation and write_points and not cfg.train_act_only:
         from examples.codebase_adaption.codebase_advantage import gated_windowed_rewards
 
         fmt = {wp["k"]: PBP.memory_format_ok(wp["memory"], wp["previous"]) for wp in write_points}
@@ -668,6 +669,7 @@ async def run_stream(
         "difficulty": task.difficulty,
         "language": task.language,
         "turns": cfg.turns,
+        "train_act_only": bool(cfg.train_act_only),
         "episodes_run": n_run,
         "final_level": best_level,
         "final_passed": best_passed,

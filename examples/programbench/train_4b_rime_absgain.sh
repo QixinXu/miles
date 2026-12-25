@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Recursive RIME + abs_gain training wrapper on ProgramLab / ProgramBench (Protocol B).
 #
-# Prerequisites before launching:
-#   1. Fill in the WRITE memory prompt in examples/programbench/prompts.py.
-#   2. Fill in SYSTEM_PROMPT in examples/programbench/programbench_judge.py (if beta > 0).
-#   3. Install ProgramLab tasks into ProgramBench and prepare train/heldout JSONL via make_train_data.py.
-#   4. On orchard (no root Docker), set PROGRAMBENCH_DOCKER_EXECUTABLE=pbdocker and ensure pbdocker is on PATH.
+# Supports three training modes via environment variables:
+#   1. Co-train (ACT + WRITE + explore):  PB_TRAIN_ACT_ONLY=0 CODEBASE_ACT_EXPLORE_BETA=0.3 (default)
+#   2. ACT-only (no explore):             PB_TRAIN_ACT_ONLY=1 CODEBASE_ACT_EXPLORE_BETA=0
+#   3. ACT-only + exploration reward:     PB_TRAIN_ACT_ONLY=1 CODEBASE_ACT_EXPLORE_BETA=0.3
+#
+# See examples/programbench/README.md for full environment, Docker, and launch instructions.
 set -euo pipefail
 PB_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+MILES_DIR="$(cd -- "$PB_DIR/../.." && pwd)"
 CB_DIR="$PB_DIR/../codebase_adaption"
 
 export RAY_task_events_report_interval_ms=0
@@ -29,12 +31,14 @@ export PB_TASK_REWARD="${PB_TASK_REWARD:-gain}"
 export PB_IMPLICIT_SUBMIT="${PB_IMPLICIT_SUBMIT:-0}"
 export PB_WRITE_WINDOW="${PB_WRITE_WINDOW:-3}"
 export PB_WRITE_FORMAT_BONUS="${PB_WRITE_FORMAT_BONUS:-0.1}"
+export PB_TRAIN_ACT_ONLY="${PB_TRAIN_ACT_ONLY:-${CODEBASE_TRAIN_ACT_ONLY:-0}}"
+export CODEBASE_TRAIN_ACT_ONLY="${PB_TRAIN_ACT_ONLY}"
 export CODEBASE_ACT_EXPLORE_BETA="${CODEBASE_ACT_EXPLORE_BETA:-0.3}"
 export CODEBASE_DROP_ZERO_STD_GROUPS="${CODEBASE_DROP_ZERO_STD_GROUPS:-1}"
 
 # --- Exploration judge ---
-if [ -f "/home/qixinx/miles/.env" ]; then
-  set -a; source /home/qixinx/miles/.env; set +a
+if [ -f "$MILES_DIR/.env" ]; then
+  set -a; source "$MILES_DIR/.env"; set +a
 fi
 export PB_JUDGE_API_KEY="${PB_JUDGE_API_KEY:-${OPENAI_API_KEY:-}}"
 export PB_JUDGE_MODEL="${PB_JUDGE_MODEL:-gpt-5.1}"
@@ -52,7 +56,15 @@ export PB_ACT_THINKING="${PB_ACT_THINKING:-1}"
 export PB_WRITE_THINKING="${PB_WRITE_THINKING:-1}"
 
 # --- Container backend & dataset routing ---
-export PROGRAMBENCH_DOCKER_EXECUTABLE="${PROGRAMBENCH_DOCKER_EXECUTABLE:-pbdocker}"
+if [ -z "${PROGRAMBENCH_DOCKER_EXECUTABLE:-}" ]; then
+  if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+    export PROGRAMBENCH_DOCKER_EXECUTABLE="docker"
+  elif command -v pbdocker >/dev/null 2>&1; then
+    export PROGRAMBENCH_DOCKER_EXECUTABLE="pbdocker"
+  else
+    export PROGRAMBENCH_DOCKER_EXECUTABLE="docker"
+  fi
+fi
 export PROGRAMBENCH_DOCKER_ORG="${PROGRAMBENCH_DOCKER_ORG:-ghcr.io/programlab-agent}"
 export PROGRAMBENCH_HF_REPO="${PROGRAMBENCH_HF_REPO:-Program-Lab/ProgramLab-Tests}"
 
@@ -86,5 +98,5 @@ if [ "${SMOKE:-0}" = "1" ]; then
   export CODEBASE_SAVE_HF=off
 fi
 
-echo "=== PROGRAMBENCH RIME RUN=${CODEBASE_RUN_ID} mode=${PB_ACT_ADV_MODE} scale=${PB_ACT_GAIN_SCALE} inv=${PB_ACT_INVALID_PENALTY} ==="
+echo "=== PROGRAMBENCH RIME RUN=${CODEBASE_RUN_ID} act_only=${PB_TRAIN_ACT_ONLY} beta=${CODEBASE_ACT_EXPLORE_BETA} mode=${PB_ACT_ADV_MODE} scale=${PB_ACT_GAIN_SCALE} inv=${PB_ACT_INVALID_PENALTY} docker=${PROGRAMBENCH_DOCKER_EXECUTABLE} ==="
 bash "$PB_DIR/run_programbench_qwen3.5_4B.sh"

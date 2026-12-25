@@ -28,12 +28,13 @@ PB_DIR="${MILES_DIR}/examples/programbench"
 
 source "${MILES_DIR}/scripts/models/${CODEBASE_MODEL_SCRIPT:-qwen3.5-4B.sh}"
 
-CKPT="${CODEBASE_HF_CKPT:-/tmp/qixinx/models/Qwen3.5-4B}"
-TORCH_DIST="${CODEBASE_TORCH_DIST:-/tmp/qixinx/models/Qwen3.5-4B_torch_dist}"
+LOCAL_TMP_ROOT="${PB_LOCAL_ROOT:-/tmp/${USER:-user}}"
+CKPT="${CODEBASE_HF_CKPT:-${LOCAL_TMP_ROOT}/models/Qwen3.5-4B}"
+TORCH_DIST="${CODEBASE_TORCH_DIST:-${LOCAL_TMP_ROOT}/models/Qwen3.5-4B_torch_dist}"
 RUN_ID="${CODEBASE_RUN_ID:-programbench-rime-$(date +%Y%m%d-%H%M%S)}"
-SAVE_DIR="${CODEBASE_SAVE_DIR:-/tmp/qixinx/runs/${RUN_ID}/ckpt}"
+SAVE_DIR="${CODEBASE_SAVE_DIR:-${LOCAL_TMP_ROOT}/runs/${RUN_ID}/ckpt}"
 CODEBASE_RUN_DIR="${PB_DIR}/logs/train/${RUN_ID}"
-CODEBASE_TRAJ_DIR="${CODEBASE_TRAJ_DIR:-/tmp/qixinx/runs/${RUN_ID}/traj}"
+CODEBASE_TRAJ_DIR="${CODEBASE_TRAJ_DIR:-${LOCAL_TMP_ROOT}/runs/${RUN_ID}/traj}"
 mkdir -p "${SAVE_DIR}" "${CODEBASE_TRAJ_DIR}" "${CODEBASE_RUN_DIR}"
 echo "=== ProgramBench RIME run id=${RUN_ID}  traj -> ${CODEBASE_TRAJ_DIR} ==="
 
@@ -228,7 +229,7 @@ RUNTIME_ENV_JSON="{
     \"PROGRAMBENCH_DOCKER_EXECUTABLE\": \"${PROGRAMBENCH_DOCKER_EXECUTABLE:-docker}\",
     \"PROGRAMBENCH_DOCKER_ORG\": \"${PROGRAMBENCH_DOCKER_ORG:-ghcr.io/programlab-agent}\",
     \"PROGRAMBENCH_HF_REPO\": \"${PROGRAMBENCH_HF_REPO:-Program-Lab/ProgramLab-Tests}\",
-    \"HF_HOME\": \"${HF_HOME:-/tmp/qixinx/pb/hf}\",
+    \"HF_HOME\": \"${HF_HOME:-${LOCAL_TMP_ROOT}/pb/hf}\",
     \"PB_TURNS\": \"${PB_TURNS:-6}\",
     \"PB_BUDGET\": \"${PB_BUDGET:-32768}\",
     \"PB_MIN_GEN\": \"${PB_MIN_GEN:-256}\",
@@ -248,13 +249,15 @@ RUNTIME_ENV_JSON="{
     \"PB_IMPLICIT_SUBMIT\": \"${PB_IMPLICIT_SUBMIT:-0}\",
     \"PB_WRITE_WINDOW\": \"${PB_WRITE_WINDOW:-3}\",
     \"PB_WRITE_FORMAT_BONUS\": \"${PB_WRITE_FORMAT_BONUS:-0.1}\",
+    \"PB_TRAIN_ACT_ONLY\": \"${PB_TRAIN_ACT_ONLY:-0}\",
+    \"CODEBASE_TRAIN_ACT_ONLY\": \"${CODEBASE_TRAIN_ACT_ONLY:-${PB_TRAIN_ACT_ONLY:-0}}\",
     \"PB_OBS_MAX_CHARS\": \"${PB_OBS_MAX_CHARS:-10000}\",
     \"PB_ACT_ADV_MODE\": \"${PB_ACT_ADV_MODE:-abs_gain}\",
     \"PB_ACT_GAIN_SCALE\": \"${PB_ACT_GAIN_SCALE:-3.0}\",
     \"PB_ACT_VALID_NO_IMPROVE\": \"${PB_ACT_VALID_NO_IMPROVE:-0.0}\",
     \"PB_ACT_INVALID_PENALTY\": \"${PB_ACT_INVALID_PENALTY:--0.3}\",
     \"PB_TRAJ_DIR\": \"${CODEBASE_TRAJ_DIR}\",
-    \"PB_WORK_TMPDIR\": \"${PB_WORK_TMPDIR:-/tmp/qixinx/pb_work}\",
+    \"PB_WORK_TMPDIR\": \"${PB_WORK_TMPDIR:-${LOCAL_TMP_ROOT}/pb_work}\",
     \"PB_JUDGE_API_KEY\": \"${PB_JUDGE_API_KEY:-}\",
     \"PB_JUDGE_API_BASE\": \"${PB_JUDGE_API_BASE:-https://api.openai.com/v1}\",
     \"PB_JUDGE_MODEL\": \"${PB_JUDGE_MODEL:-gpt-5.1}\",

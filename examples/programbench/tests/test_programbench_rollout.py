@@ -383,3 +383,98 @@ def test_make_train_data_filters_and_decontaminates(tmp_path):
     assert emitted[0]["metadata"]["turns"] == 6
     assert emitted[0]["metadata"]["task"]["docker_org"] == "ghcr.io/programlab-agent"
 
+
+def test_act_only_modes_with_and_without_explore(monkeypatch):
+    """PB_TRAIN_ACT_ONLY=1 keeps WRITE running in rollout (memory carry + optional explore judge)
+    while excluding all WRITE samples from the returned training batch.
+    """
+    def _run(beta: float):
+        _FakeWorkspace.instances.clear()
+        monkeypatch.setenv("PB_TURNS", "2")
+        monkeypatch.setenv("PB_BUDGET", "32768")
+        monkeypatch.setenv("PB_TRAIN_ACT_ONLY", "1")
+        monkeypatch.setenv("CODEBASE_ACT_EXPLORE_BETA", str(beta))
+        monkeypatch.delenv("PB_TRAJ_DIR", raising=False)
+
+        tok = _FakeTokenizer()
+        mem0 = (
+            "think</think>### Specification & Behavior\n- f1\n- f2\n\n"
+            "### Attempts & Lessons\n- l1\n- l2"
+        )
+        mem1 = (
+            "think</think>### Specification & Behavior\n- f1\n- f3\n\n"
+            "### Attempts & Lessons\n- l1\n- l3"
+        )
+        backend = _ScriptedBackend(
+            tok,
+            [
+                "done</think>```bash\necho COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\n```",
+                mem0,
+                "done</think>```bash\necho COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\n```",
+                mem1,
+            ],
+        )
+        scores = [0.25, 0.50]
+        idx = {"i": 0}
+
+        def fake_eval(task, tar_path, explicit):
+            s = scores[idx["i"]]
+            idx["i"] += 1
+            return PBE.EvalOutcome(compile_ok=True, passed=int(s * 100), total=100, score=s)
+
+        judge_calls: list[tuple[str, str]] = []
+
+        async def fake_judge(prev: str, cur: str):
+            judge_calls.append((prev, cur))
+            return {
+                "new_discoveries": 2,
+                "error_correction": 1,
+                "verification_targets": 2,
+                "non_redundant_change": 1,
+                "explore_score": 0.75,
+                "brief_reason": "good",
+            }
+
+        seed = Sample(
+            group_index=0,
+            index=0,
+            prompt="org__demo.1234",
+            metadata={
+                "split": "train",
+                "turns": 2,
+                "task": {"instance_id": "org__demo.1234", "dataset": "programlab", "active_tests": 100},
+            },
+        )
+        args = SimpleNamespace(
+            seq_length=32768, use_tis=False, get_mismatch_metrics=False, codebase_act_explore_beta=beta
+        )
+        state = SimpleNamespace(tokenizer=tok)
+        out = asyncio.run(
+            PBR.run_stream(
+                args=args,
+                state=state,
+                seed=seed,
+                sampling_params={"temperature": 1.0},
+                evaluation=False,
+                backend_factory=lambda _tok, _sp: backend,
+                workspace_factory=lambda task, cfg: _FakeWorkspace(task, cfg),
+                evaluator_fn=fake_eval,
+                judge_fn=fake_judge,
+            )
+        )
+        return out.samples, backend.prompts_seen, judge_calls
+
+    # 1. ACT-only without exploration reward: no WRITE samples, judge never called, memory still injected on turn 1.
+    samples0, prompts0, jcalls0 = _run(beta=0.0)
+    assert [s.metadata["phase"] for s in samples0] == ["act", "act"]
+    assert jcalls0 == []
+    assert all("explore_score" not in s.metadata for s in samples0)
+    assert "[Memory of what you've learned so far]" in prompts0[2]  # turn 1 ACT prompt has turn 0 memory
+
+    # 2. ACT-only + exploration reward: no WRITE samples, judge called on both memory deltas, ACT tagged.
+    samples1, prompts1, jcalls1 = _run(beta=0.3)
+    assert [s.metadata["phase"] for s in samples1] == ["act", "act"]
+    assert len(jcalls1) == 2
+    assert all(s.metadata["explore_score"] == 0.75 for s in samples1)
+    assert "[Memory of what you've learned so far]" in prompts1[2]
+
