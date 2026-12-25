@@ -1,160 +1,130 @@
 # ProgramBench / ProgramLab Recursive RIME (`examples/programbench`)
 
-Recursive RIME (ACT–WRITE memory continual learning) + `abs_gain` RL training on **ProgramLab** (1,261 training tasks) and **ProgramBench** (200 held-out tasks) under **Protocol B** (per-attempt scalar hidden-test pass rate + `carry best_workspace`).
+Recursive RIME (ACT–WRITE memory continual learning) + `abs_gain` RL training on **ProgramLab** (1,261 tasks) and **ProgramBench** (200 held-out tasks) under **Protocol B** (per-attempt scalar hidden-test pass rate + `carry best_workspace`).
 
-This README is a complete operator handoff guide covering:
-1. [Environment Setup & Docker / Rootless Deployment](#1-environment-setup--docker-deployment)
-2. [Preparing Data & Checkpoints](#2-preparing-data--checkpoints)
-3. [How to Launch & Smoke-Test](#3-how-to-launch--smoke-test)
-4. [Training Modes: Co-train vs. ACT-only vs. ACT-only + Exploration Reward](#4-training-modes-co-train-vs-act-only-vs-act-only--exploration-reward)
-5. [Protocol B & `abs_gain` Reward Design](#5-protocol-b--abs_gain-reward-design)
-6. [Configuration Reference & Troubleshooting](#6-configuration-reference--troubleshooting)
+This document is written as a **self-contained, environment-agnostic runbook** so an engineer or coding agent (Claude Code, Codex, Antigravity, etc.) can read it alongside the code, verify every prerequisite, and launch any of the three training modes without guessing cluster-specific paths or hidden flags.
 
 ---
 
-## 1. Environment Setup & Docker Deployment
+## 1. Prerequisites & Environment Setup
 
-### 1.1 Hardware & Base Software
+### 1.1 Code & Python Dependencies
 
-- **GPU node**: 8× H100 / A100 80 GB (single-node colocated SGLang rollout + Megatron training; 4× 80 GB also works with `CODEBASE_NGPU=4 CODEBASE_TP=2`).
-- **Disk**: Fast storage volume with **at least 300–600 GB free** for task container images (~2.5 GB per image), model checkpoints, and rollout trajectories (avoid storing large images/checkpoints on a small-quota home directory).
-- **Miles environment**: Run inside the standard Miles Megatron + SGLang environment (Docker image or Apptainer `.sif`), then install `programbench==1.2.4` inside that Python environment:
+Run inside a working **Miles** (Megatron-LM + SGLang + Ray) Python environment on a GPU machine (default config: 8× 80 GB GPUs with `CODEBASE_NGPU=8 CODEBASE_TP=2`; adjust `CODEBASE_NGPU` / `CODEBASE_TP` to match your machine).
 
 ```bash
 git clone -b programbench-rime https://github.com/QixinXu/miles.git
 cd miles
 
-# Inside the Miles Python environment:
 pip install programbench==1.2.4
 ```
 
-Verify the unit tests pass (no GPU or Docker needed):
-
+**Verify (no GPU or Docker required):**
 ```bash
 pytest examples/programbench/tests -q
 ```
 
-### 1.2 Docker Deployment
+### 1.2 Docker Setup
 
-Every ACT attempt runs inside an isolated offline cleanroom container (`--network none`) containing the execute-only reference binary (`/workspace/executable`) and bundled docs. At the end of each attempt, the official `programbench` `Evaluator` spins up a fresh evaluation container to rebuild `./compile.sh` offline and run the hidden behavioral `pytest` suite.
+Each ACT attempt runs inside an isolated offline container (`docker run --network none`) built from a public GHCR image (`ghcr.io/programlab-agent/programlab:<instance_id>`). Each attempt's `submission.tar.gz` is graded by `programbench.eval.eval.Evaluator`, which starts a fresh container from the same image, runs `./compile.sh` offline, and executes the hidden behavioral `pytest` suite.
 
-Choose **Option A** (standard Docker) if you have root/docker-group access on a GPU server, or **Option B** (rootless `enroot` shim) on an HPC / Slurm cluster without Docker daemon access.
+Requirements for the container runtime:
+1. A working Docker daemon accessible to the training user without `sudo`, supporting `--network none` and `--cpus`.
+2. If Miles itself runs inside a container, mount the host Docker socket (`-v /var/run/docker.sock:/var/run/docker.sock`) and ensure the `docker` CLI is installed inside the Miles container.
+3. Sufficient disk space on Docker's storage volume (each task image is ~2–3 GB; images can be pulled on demand by Docker or pre-pulled in advance).
+4. If your environment uses a non-default Docker CLI wrapper, set `PROGRAMBENCH_DOCKER_EXECUTABLE=<binary>` (defaults to `docker`).
 
-#### Option A: Standard Docker Engine (Recommended on Cloud / Bare-Metal GPU Servers)
-
-1. **Install Docker Engine** (Ubuntu/Debian example):
-   ```bash
-   curl -fsSL https://get.docker.com | sudo sh
-   sudo usermod -aG docker "$USER"
-   newgrp docker
-   ```
-2. **Point Docker storage to a large fast disk** (optional, recommended if `/` has limited space):
-   ```bash
-   sudo mkdir -p /etc/docker /path/to/docker-data
-   sudo tee /etc/docker/daemon.json >/dev/null <<'EOF'
-   {
-     "data-root": "/path/to/docker-data",
-     "storage-driver": "overlay2"
-   }
-   EOF
-   sudo systemctl restart docker
-   ```
-3. **Verify Docker works without `sudo` and supports `--network none`**:
-   ```bash
-   docker info >/dev/null && echo "Docker OK"
-   docker run --rm --network none alpine:latest true
-   ```
-4. **If running Miles itself inside a container (Docker-in-Docker / sibling containers)**:
-   Mount the host Docker socket into the Miles container:
-   `-v /var/run/docker.sock:/var/run/docker.sock` (and make sure the `docker` CLI binary is available inside the Miles container).
-5. **Pre-pull ProgramLab task images** (hosted on GHCR, no Docker Hub 100-pull/6h anonymous throttle):
-   Each image is ~2.5 GB. Pre-pulling the subset you actually train on (e.g., 50–205 `easy` tasks = ~125–510 GB) avoids cold-pull stalls during the first rollout. Note that `ProgramLab/setup.sh` also pulls/tags selected images for `programbench`'s evaluator; to pre-pull every image referenced in your generated `train_streams.jsonl`:
-   ```bash
-   python3 -c '
-   import json
-   from examples.programbench.pb_env import TaskSpec
-   with open("examples/programbench/data/train_streams.jsonl") as f:
-       imgs = sorted({TaskSpec.from_dict(json.loads(l)["metadata"]["task"]).image for l in f if l.strip()})
-   print("\n".join(imgs))
-   ' | xargs -P 6 -I{} docker pull {}
-   ```
-
-#### Option B: Rootless HPC / Slurm Cluster (`enroot` + `pbdocker` Shim)
-
-When `docker.sock` is root-only and rootless `dockerd` cannot run (no `subuid` range):
-
-1. Ensure `enroot` is installed on compute nodes and put the `pbdocker` CLI shim on `PATH`:
-   ```bash
-   export PATH="/path/to/pbench_eval:$PATH"
-   export PROGRAMBENCH_DOCKER_EXECUTABLE=pbdocker
-   ```
-2. Point `enroot` caches to a fast storage directory on your cluster:
-   ```bash
-   export ENROOT_CACHE_PATH="/path/to/enroot/cache"
-   export ENROOT_DATA_PATH="/path/to/enroot/data"
-   export ENROOT_RUNTIME_PATH="/path/to/enroot/runtime"
-   mkdir -p "$ENROOT_CACHE_PATH" "$ENROOT_DATA_PATH" "$ENROOT_RUNTIME_PATH"
-   ```
-3. Pre-import `.sqsh` images into your enroot image directory with `pbdocker pull <image>` (parallel `xargs -P 6`). Once cached locally, `pbdocker exec` overhead is ~0.2 s per command.
-4. `train_4b_rime_absgain.sh` automatically selects `docker` if `docker info` succeeds, and falls back to `pbdocker` if `pbdocker` is on `PATH`. You can always override explicitly with `PROGRAMBENCH_DOCKER_EXECUTABLE=docker` or `pbdocker`.
-
----
-
-## 2. Preparing Data & Checkpoints
-
-### 2.1 Install ProgramLab Task Definitions & Hidden Tests
-
-ProgramLab provides 1,261 training tasks (205 `easy`, 888 `medium`, 168 `hard`) in native ProgramBench format:
-
+Standard Docker install on Linux (skip if Docker is already installed):
 ```bash
-# Optional: set HF_HOME if your cluster stores HuggingFace caches in a custom directory
-# export HF_HOME="/path/to/hf_cache"
-
-git clone https://github.com/programlab-agent/ProgramLab /path/to/ProgramLab
-bash /path/to/ProgramLab/setup.sh
+curl -fsSL https://get.docker.com | sudo sh
+sudo usermod -aG docker "$USER"
+newgrp docker
 ```
 
-`setup.sh` unpacks `tasks.tar.gz` into `programbench.constants.TASKS_DIR` and configures access to `Program-Lab/ProgramLab-Tests`.
+**Verify Docker & GHCR access:**
+```bash
+docker info >/dev/null
+docker run --rm --network none ghcr.io/programlab-agent/programlab:filosottile__mkcert.2a46726 ls -la /workspace
+```
 
-### 2.2 Build Miles Stream JSONL Files
+### 1.3 Install ProgramLab Task Definitions & Hidden Tests
 
-Use `make_train_data.py` to create training and held-out stream JSONLs. Pass `--exclude-ids` with the ProgramBench held-out ID list (e.g., `subset50.txt` or all 200 ProgramBench IDs) to guarantee **zero repo-level contamination**:
+`programbench.eval.eval.Evaluator` requires the ProgramLab task definitions (`tasks.tar.gz`) unpacked into `programbench.constants.TASKS_DIR`, and downloads hidden test blobs from `Program-Lab/ProgramLab-Tests` via `huggingface_hub`.
+
+> **Important:** Running upstream `ProgramLab/setup.sh` with no arguments pulls **all 1,261 Docker images** (~3 TB). To install only the task definitions and `instances.jsonl` (fast, <100 MB) and let Docker pull images on demand (or pre-pull only what you want):
+
+```bash
+# Choose any directory with space for ProgramLab metadata
+export PROGRAMLAB_DIR="<PROGRAMLAB_DIR>"
+
+huggingface-cli download Program-Lab/ProgramLab tasks.tar.gz instances.jsonl \
+  --repo-type dataset --local-dir "$PROGRAMLAB_DIR"
+
+TASKS_DIR="$(python3 -c 'import programbench.constants as c; print(c.TASKS_DIR)')"
+mkdir -p "$TASKS_DIR"
+tar -xzf "$PROGRAMLAB_DIR/tasks.tar.gz" -C "$TASKS_DIR"
+```
+
+*(Alternatively, `git clone https://github.com/programlab-agent/ProgramLab && bash ProgramLab/setup.sh '<REGEX>'` installs tasks and pre-pulls matching images.)*
+
+**Verify task definitions are visible to `programbench`:**
+```bash
+python3 -c '
+import programbench.constants as c
+from programbench.utils.load_data import load_all_instances
+print("TASKS_DIR:", c.TASKS_DIR, "| loaded tasks:", len(load_all_instances()))
+'
+```
+Expected: `loaded tasks: >= 1261`.
+
+### 1.4 Build Training & Held-out Stream JSONL
+
+Generate the standard (full, unfiltered) ProgramLab training stream JSONL:
 
 ```bash
 mkdir -p examples/programbench/data
 
-# Training streams: ProgramLab easy tier (205 tasks, repo-decontaminated against ProgramBench)
 python3 examples/programbench/make_train_data.py \
-  --instances /path/to/ProgramLab/instances.jsonl \
+  --instances "$PROGRAMLAB_DIR/instances.jsonl" \
   --dataset programlab \
-  --difficulty easy \
-  --exclude-ids /path/to/programbench_ids.txt \
   --turns 6 \
   --out examples/programbench/data/train_streams.jsonl
-
-# Optional held-out eval streams (e.g. a ProgramBench subset)
-python3 examples/programbench/make_train_data.py \
-  --ids-file /path/to/heldout_ids.txt \
-  --dataset programbench \
-  --split eval \
-  --turns 6 \
-  --out examples/programbench/data/heldout_streams.jsonl
 ```
 
-Useful filters on `make_train_data.py`: `--language go,rs,cpp`, `--max-loc 3000`, `--min-tests 20`, `--max-tasks 100`, `--seed 42`.
+Optional flags:
+- `--exclude-ids <path/to/heldout_ids.txt>`: excludes any repo appearing in a held-out evaluation list (repo-level decontamination).
+- `--max-tasks N --seed 42`: subsample `N` tasks if you want a smaller dataset or want to pre-pull a fixed set of Docker images.
+- To build a held-out eval file from a list of ProgramBench IDs (one `instance_id` per line):
+  ```bash
+  python3 examples/programbench/make_train_data.py \
+    --ids-file <path/to/heldout_ids.txt> \
+    --dataset programbench \
+    --split eval \
+    --turns 6 \
+    --out examples/programbench/data/heldout_streams.jsonl
+  ```
 
-### 2.3 Model Checkpoints (HF + Megatron `torch_dist`)
+Optional pre-pull of every Docker image referenced in `train_streams.jsonl`:
+```bash
+python3 -c '
+import json
+from examples.programbench.pb_env import TaskSpec
+with open("examples/programbench/data/train_streams.jsonl") as f:
+    imgs = sorted({TaskSpec.from_dict(json.loads(l)["metadata"]["task"]).image for l in f if l.strip()})
+print("\n".join(imgs))
+' | xargs -P 6 -I{} docker pull {}
+```
 
-Megatron requires both the HuggingFace checkpoint (`CODEBASE_HF_CKPT`) and a Megatron `torch_dist` reference copy (`CODEBASE_TORCH_DIST`) for KL regularization (both env vars are required by the launcher):
+### 1.5 Model Checkpoints (HF + Megatron `torch_dist`)
+
+Megatron requires both the HuggingFace model directory (`CODEBASE_HF_CKPT`) and a converted Megatron `torch_dist` directory (`CODEBASE_TORCH_DIST`) for the KL reference model. Both env vars are **required** by `run_programbench_qwen3.5_4B.sh`.
 
 ```bash
-export CODEBASE_HF_CKPT="/path/to/models/Qwen3.5-4B"
-export CODEBASE_TORCH_DIST="/path/to/models/Qwen3.5-4B_torch_dist"
+export CODEBASE_HF_CKPT="<MODEL_DIR>/Qwen3.5-4B"
+export CODEBASE_TORCH_DIST="<MODEL_DIR>/Qwen3.5-4B_torch_dist"
 
-# 1. Download HF weights (if not already present)
 huggingface-cli download Qwen/Qwen3.5-4B --local-dir "$CODEBASE_HF_CKPT"
 
-# 2. Convert HF -> Megatron torch_dist once (~10-15 min on 1 GPU)
 source scripts/models/qwen3.5-4B.sh
 PYTHONPATH=/root/Megatron-LM python3 tools/convert_hf_to_torch_dist.py \
   "${MODEL_ARGS[@]}" \
@@ -162,186 +132,184 @@ PYTHONPATH=/root/Megatron-LM python3 tools/convert_hf_to_torch_dist.py \
   --save "$CODEBASE_TORCH_DIST"
 ```
 
-### 2.4 API Keys (Judge & W&B)
-
-Put API keys in `miles/.env` (automatically sourced by `train_4b_rime_absgain.sh`) or export them in your shell:
-
+**Verify checkpoints:**
 ```bash
-# Required ONLY when CODEBASE_ACT_EXPLORE_BETA > 0 (Co-train with explore, or ACT-only + explore)
-export PB_JUDGE_API_KEY="sk-..."        # falls back to OPENAI_API_KEY
-export PB_JUDGE_MODEL="gpt-5.1"         # default; uses reasoning_effort=none
-
-# Optional W&B logging
-export CODEBASE_USE_WANDB=1
-export WANDB_API_KEY="..."
-export WANDB_PROJECT="miles-programbench"
+test -f "$CODEBASE_HF_CKPT/config.json" && test -f "$CODEBASE_TORCH_DIST/latest_checkpointed_iteration.txt" && echo "CKPT OK"
 ```
+
+### 1.6 API Keys
+
+- **Exploration Judge** (required only when `CODEBASE_ACT_EXPLORE_BETA > 0`):
+  Set `PB_JUDGE_API_KEY` (or `OPENAI_API_KEY`). Default model is `gpt-5.1` with `PB_JUDGE_REASONING_EFFORT=none` (`PB_JUDGE_API_BASE` defaults to `https://api.openai.com/v1`).
+- **W&B** (optional):
+  Set `CODEBASE_USE_WANDB=1`, `WANDB_API_KEY`, and optionally `WANDB_PROJECT` / `WANDB_GROUP`.
+- `train_4b_rime_absgain.sh` automatically sources `<miles_repo>/.env` if present.
 
 ---
 
-## 3. How to Launch & Smoke-Test
+## 2. Launching & Smoke Test
 
-The single entry point for all modes is [`train_4b_rime_absgain.sh`](train_4b_rime_absgain.sh), which configures environment defaults and calls [`run_programbench_qwen3.5_4B.sh`](run_programbench_qwen3.5_4B.sh).
+All runs use the single entry point [`examples/programbench/train_4b_rime_absgain.sh`](train_4b_rime_absgain.sh), which invokes [`examples/programbench/run_programbench_qwen3.5_4B.sh`](run_programbench_qwen3.5_4B.sh).
 
-### Step 1: Run a Fast Smoke Test First
+### 2.1 End-to-End Smoke Test (Run This First)
 
-Always verify the full loop (SGLang generation -> container execution -> `./compile.sh` + hidden `pytest` evaluation -> WRITE step -> judge -> Megatron update) with `SMOKE=1` (2 turns, 10 max steps, 2 rollouts, no W&B/ckpt save):
+`SMOKE=1` runs 2 rollouts with `PB_TURNS=2`, `PB_MAX_STEPS=10`, batch size 1×4, no W&B, and no checkpoint saves to verify SGLang, Docker, Evaluator, WRITE, Judge, and Megatron end-to-end:
 
 ```bash
 SMOKE=1 \
-CODEBASE_HF_CKPT="/path/to/models/Qwen3.5-4B" \
-CODEBASE_TORCH_DIST="/path/to/models/Qwen3.5-4B_torch_dist" \
+CODEBASE_HF_CKPT="<MODEL_DIR>/Qwen3.5-4B" \
+CODEBASE_TORCH_DIST="<MODEL_DIR>/Qwen3.5-4B_torch_dist" \
 CODEBASE_PROMPT_DATA="examples/programbench/data/train_streams.jsonl" \
+PB_JUDGE_API_KEY="<OPENAI_API_KEY>" \
 bash examples/programbench/train_4b_rime_absgain.sh
 ```
 
-Check the stdout banner and `[pb_progress]` / `[programbench_advantage]` / `[pb_filter]` lines:
-- Banner confirms active mode: `act_only=... beta=... mode=abs_gain docker=...`
-- Trajectories are saved under `${CODEBASE_TRAJ_DIR:-examples/programbench/runs/${CODEBASE_RUN_ID}/traj}/rollout_<id>/`.
+*(To smoke-test without a judge API key, add `CODEBASE_ACT_EXPLORE_BETA=0`.)*
 
-### Step 2: Checkpoints & Resuming
+Verify in stdout:
+- Startup banner: `=== PROGRAMBENCH RIME RUN=... act_only=... beta=... mode=abs_gain ... docker=... ===`
+- Per-turn progress: `[pb_progress] ... compile=0/1 pass=X/Y best=...`
+- Advantage & filter logs: `[programbench_advantage] ...` and `[pb_filter] ...`
+- Trajectories written under `${CODEBASE_TRAJ_DIR}/rollout_<id>/`.
 
-- Checkpoints save to `CODEBASE_SAVE_DIR` (default `examples/programbench/runs/${CODEBASE_RUN_ID}/ckpt`, override to any storage path on your cluster) every `CODEBASE_SAVE_INTERVAL` rollouts (default `4`), plus HF exports under `.../hf/iter_{rollout_id}`.
-- To resume an interrupted run, simply re-run the **exact same command with the same `CODEBASE_RUN_ID` / `CODEBASE_SAVE_DIR`** (Miles auto-detects the latest checkpoint; do **not** pass `--start-rollout-id` manually).
+### 2.2 Checkpoints & Resuming
+
+- Checkpoints save to `CODEBASE_SAVE_DIR` (default: `examples/programbench/runs/${CODEBASE_RUN_ID}/ckpt`) every `CODEBASE_SAVE_INTERVAL` rollouts (default `4`), with HF exports under `.../hf/iter_{rollout_id}`.
+- To resume an interrupted run, re-run with the **exact same `CODEBASE_RUN_ID` and `CODEBASE_SAVE_DIR`**. Miles auto-resumes from the latest saved iteration (do not pass `--start-rollout-id` manually).
+- Set `CODEBASE_EVAL_INTERVAL=0` if you do not have a `heldout_streams.jsonl` file yet.
 
 ---
 
-## 4. Training Modes: Co-train vs. ACT-only vs. ACT-only + Exploration Reward
+## 3. Training Modes: Co-train, ACT-only, and ACT-only + Exploration Reward
 
-All three experimental arms share the **exact same rollout scaffold** (every attempt still executes WRITE so the carry-forward memory is generated and injected into subsequent attempts for an apples-to-apples comparison). Only two environment variables control which gradients and rewards are active:
+All three modes run the **identical rollout loop** (WRITE still executes after every attempt so the carry-forward memory is updated and injected into subsequent attempts). Two environment variables switch cleanly between modes:
 
 | Mode | `PB_TRAIN_ACT_ONLY` | `CODEBASE_ACT_EXPLORE_BETA` | ACT Task Grad (`abs_gain`) | ACT Explore Shaping (`beta * judge`) | WRITE Grad (`gated_windowed` GRPO) | Judge API Key Needed? |
 |---|:---:|:---:|:---:|:---:|:---:|:---:|
-| **1. Co-train (Full RIME)** | `0` (default) | `0.3` (default) | Yes | Yes | Yes | Yes |
-| **1b. Co-train (No Explore)** | `0` | `0` | Yes | No | Yes | No |
-| **2. ACT-only** | `1` | `0` | Yes | No | No | No |
-| **3. ACT-only + Explore** | `1` | `0.3` | Yes | Yes | No | Yes |
+| **Co-train (Full RIME)** | `0` (default) | `0.3` (default) | Yes | Yes | Yes | Yes |
+| **Co-train (No Explore)** | `0` | `0` | Yes | No | Yes | No |
+| **ACT-only** | `1` | `0` | Yes | No | No | No |
+| **ACT-only + Exploration Reward** | `1` | `0.3` | Yes | Yes | No | Yes |
 
-*(Note: `CODEBASE_TRAIN_ACT_ONLY=1` is also accepted as an alias for `PB_TRAIN_ACT_ONLY=1`.)*
+*(`CODEBASE_TRAIN_ACT_ONLY=1` is accepted as an alias for `PB_TRAIN_ACT_ONLY=1`.)*
 
-### Mode 1: Co-train (Full RIME: ACT + WRITE + Exploration Reward)
+### 3.1 Start Co-train (ACT + WRITE + Exploration Reward)
 
-Trains both ACT (with `abs_gain` + LLM exploration reward shaping) and WRITE (with format-gated windowed improvement reward over `level_seq`):
+Trains both ACT (`abs_gain` + exploration reward shaping) and WRITE (`gated_windowed` improvement reward over `level_seq`):
 
 ```bash
-CODEBASE_RUN_ID="pb-4b-cotrain-explore" \
+CODEBASE_RUN_ID="pb-4b-cotrain" \
 PB_TRAIN_ACT_ONLY=0 \
 CODEBASE_ACT_EXPLORE_BETA=0.3 \
-PB_JUDGE_API_KEY="$OPENAI_API_KEY" \
-CODEBASE_HF_CKPT="/path/to/models/Qwen3.5-4B" \
-CODEBASE_TORCH_DIST="/path/to/models/Qwen3.5-4B_torch_dist" \
-CODEBASE_SAVE_DIR="/path/to/runs/pb-4b-cotrain-explore/ckpt" \
-CODEBASE_TRAJ_DIR="/path/to/runs/pb-4b-cotrain-explore/traj" \
+PB_JUDGE_API_KEY="<OPENAI_API_KEY>" \
+CODEBASE_HF_CKPT="<MODEL_DIR>/Qwen3.5-4B" \
+CODEBASE_TORCH_DIST="<MODEL_DIR>/Qwen3.5-4B_torch_dist" \
+CODEBASE_SAVE_DIR="<RUN_DIR>/pb-4b-cotrain/ckpt" \
+CODEBASE_TRAJ_DIR="<RUN_DIR>/pb-4b-cotrain/traj" \
 CODEBASE_PROMPT_DATA="examples/programbench/data/train_streams.jsonl" \
-CODEBASE_EVAL_PROMPT_DATA="examples/programbench/data/heldout_streams.jsonl" \
+CODEBASE_EVAL_INTERVAL=0 \
 CODEBASE_USE_WANDB=1 \
 bash examples/programbench/train_4b_rime_absgain.sh
 ```
 
-*(To run **Co-train without exploration reward**, keep `PB_TRAIN_ACT_ONLY=0` and set `CODEBASE_ACT_EXPLORE_BETA=0`.)*
+*(For Co-train **without** exploration reward, change `CODEBASE_ACT_EXPLORE_BETA=0` and omit `PB_JUDGE_API_KEY`. To enable periodic held-out eval, set `CODEBASE_EVAL_INTERVAL=8` and `CODEBASE_EVAL_PROMPT_DATA=examples/programbench/data/heldout_streams.jsonl`.)*
 
-### Mode 2: ACT-only (No Exploration Reward)
+### 3.2 Start ACT-only (No Exploration Reward)
 
-WRITE still runs after every attempt so memory is carried across turns identically to Co-train, **but WRITE samples are excluded from the training batch** and the LLM judge is disabled. Only ACT receives pure `abs_gain` task gradients:
+WRITE still generates memory during rollout so ACT receives the same memory-augmented context, **but WRITE samples are dropped before training** and the exploration judge is disabled:
 
 ```bash
 CODEBASE_RUN_ID="pb-4b-actonly" \
 PB_TRAIN_ACT_ONLY=1 \
 CODEBASE_ACT_EXPLORE_BETA=0 \
-CODEBASE_HF_CKPT="/path/to/models/Qwen3.5-4B" \
-CODEBASE_TORCH_DIST="/path/to/models/Qwen3.5-4B_torch_dist" \
-CODEBASE_SAVE_DIR="/path/to/runs/pb-4b-actonly/ckpt" \
-CODEBASE_TRAJ_DIR="/path/to/runs/pb-4b-actonly/traj" \
+CODEBASE_HF_CKPT="<MODEL_DIR>/Qwen3.5-4B" \
+CODEBASE_TORCH_DIST="<MODEL_DIR>/Qwen3.5-4B_torch_dist" \
+CODEBASE_SAVE_DIR="<RUN_DIR>/pb-4b-actonly/ckpt" \
+CODEBASE_TRAJ_DIR="<RUN_DIR>/pb-4b-actonly/traj" \
 CODEBASE_PROMPT_DATA="examples/programbench/data/train_streams.jsonl" \
-CODEBASE_EVAL_PROMPT_DATA="examples/programbench/data/heldout_streams.jsonl" \
+CODEBASE_EVAL_INTERVAL=0 \
 CODEBASE_USE_WANDB=1 \
 bash examples/programbench/train_4b_rime_absgain.sh
 ```
 
-### Mode 3: ACT-only + Exploration Reward
+### 3.3 Start ACT-only + Exploration Reward
 
-WRITE still runs after every attempt and produces updated memories $M_k$, the LLM judge scores every memory delta $M_{k-1} \to M_k$ to add exploration shaping (`+ beta * norm(explore_score)`) to ACT advantages, **while WRITE samples themselves are excluded from the training batch**:
+WRITE still runs during rollout to produce updated memories $M_k$, and the LLM judge scores each delta $M_{k-1} \to M_k$ to add `+ beta * norm(explore_score)` to ACT advantages, **while WRITE samples themselves are excluded from the training batch**:
 
 ```bash
 CODEBASE_RUN_ID="pb-4b-actonly-explore" \
 PB_TRAIN_ACT_ONLY=1 \
 CODEBASE_ACT_EXPLORE_BETA=0.3 \
-PB_JUDGE_API_KEY="$OPENAI_API_KEY" \
-CODEBASE_HF_CKPT="/path/to/models/Qwen3.5-4B" \
-CODEBASE_TORCH_DIST="/path/to/models/Qwen3.5-4B_torch_dist" \
-CODEBASE_SAVE_DIR="/path/to/runs/pb-4b-actonly-explore/ckpt" \
-CODEBASE_TRAJ_DIR="/path/to/runs/pb-4b-actonly-explore/traj" \
+PB_JUDGE_API_KEY="<OPENAI_API_KEY>" \
+CODEBASE_HF_CKPT="<MODEL_DIR>/Qwen3.5-4B" \
+CODEBASE_TORCH_DIST="<MODEL_DIR>/Qwen3.5-4B_torch_dist" \
+CODEBASE_SAVE_DIR="<RUN_DIR>/pb-4b-actonly-explore/ckpt" \
+CODEBASE_TRAJ_DIR="<RUN_DIR>/pb-4b-actonly-explore/traj" \
 CODEBASE_PROMPT_DATA="examples/programbench/data/train_streams.jsonl" \
-CODEBASE_EVAL_PROMPT_DATA="examples/programbench/data/heldout_streams.jsonl" \
+CODEBASE_EVAL_INTERVAL=0 \
 CODEBASE_USE_WANDB=1 \
 bash examples/programbench/train_4b_rime_absgain.sh
 ```
 
 ---
 
-## 5. Protocol B & `abs_gain` Reward Design
+## 4. Algorithm & Code Map
 
-Each stream runs up to $T$ attempts (`PB_TURNS`, default `6`) on one target program:
+### Protocol B + `abs_gain` Summary
 
-- **Carry**: Each attempt starts in a fresh offline cleanroom container with the highest-scoring previous `submission.tar.gz` restored into `/workspace` (preserving the execute-only reference `./executable`), plus the carry-forward memory and the previous attempt's scalar summary (compile status + `passed/total` pass rate; no hidden test code or failure traces).
-- **Progress**:
-  - `level_k = max_{j <= k} (passed_j / total_j) in [0, 1]`
-  - `gain_k = level_k - level_{k-1} >= 0`
-  - Streams reaching `level_k >= 1.0` stop early; remaining slots pad `1.0` in WRITE's `level_seq`.
-- **ACT task advantage (`PB_ACT_ADV_MODE=abs_gain`, default)**:
-  - `gain_k > 0` -> `+PB_ACT_GAIN_SCALE * gain_k` (default `3.0`)
-  - `gain_k == 0` and `valid_submit` (`compile_ok == True`) -> `PB_ACT_VALID_NO_IMPROVE` (default `0.0`)
-  - `gain_k == 0` and not `valid_submit` (no submit / compile fail) -> `PB_ACT_INVALID_PENALTY` (default `-0.3`)
-- **ACT exploration shaping**: `+ CODEBASE_ACT_EXPLORE_BETA * norm(explore_score)` (4 equal-weighted judge dimensions in `0..2`, normalized by `/ 8.0`).
-- **WRITE reward & advantage** (when `PB_TRAIN_ACT_ONLY=0`): `gated_windowed_rewards(level_seq, format_ok, window=3, bonus=0.1)` with standard per-position sibling GRPO normalization.
-- **Prompts**:
-  - Two-section WRITE memory format in [`prompts.py`](prompts.py): `### Specification & Behavior` and `### Attempts & Lessons` (strictly checked by `memory_format_ok`).
-  - 4-dimension exploration judge rubric in [`programbench_judge.py`](programbench_judge.py).
+Each training prompt row is a stream of up to `PB_TURNS` (default `6`) attempts on one task:
+
+1. **Workspace Carry**: Attempt $k$ starts in a fresh offline container with the highest-scoring previous `submission.tar.gz` restored into `/workspace` (excluding `./executable`, so the reference binary stays intact), plus the carry-forward memory and the previous attempt's scalar outcome (`compile_ok`, `passed/total`, kept vs. reverted).
+2. **Monotonic Progress**:
+   - `level_k = max_{j <= k} (passed_j / total_j) in [0, 1]` (only updated when `compile_ok` and `score_k > best_level`)
+   - `gain_k = level_k - level_{k-1} >= 0`
+   - Streams reaching `level_k >= 1.0` stop early; remaining slots pad `1.0` in WRITE's `level_seq`.
+3. **ACT Advantage (`PB_ACT_ADV_MODE=abs_gain`, default)**:
+   - `gain_k > 0` -> `+PB_ACT_GAIN_SCALE * gain_k` (default `3.0`)
+   - `gain_k == 0` and `compile_ok` -> `PB_ACT_VALID_NO_IMPROVE` (default `0.0`)
+   - `gain_k == 0` and not `compile_ok` -> `PB_ACT_INVALID_PENALTY` (default `-0.3`)
+   - Plus `+ CODEBASE_ACT_EXPLORE_BETA * norm(explore_score)` when `beta > 0`.
+4. **WRITE Reward & Advantage** (when `PB_TRAIN_ACT_ONLY=0`):
+   - `gated_windowed_rewards(level_seq, format_ok, window=3, bonus=0.1)` with standard sibling GRPO normalization.
+   - `memory_format_ok` enforces exact two-section format (`### Specification & Behavior`, `### Attempts & Lessons`, >= 2 bullets each, no prompt echo, non-verbatim).
+
+### File Map (`examples/programbench/`)
+
+| File | Responsibility |
+|---|---|
+| `train_4b_rime_absgain.sh` | Top-level entry point configuring all defaults and launching `run_programbench_qwen3.5_4B.sh` |
+| `run_programbench_qwen3.5_4B.sh` | Starts Ray and submits `train.py` with Megatron + SGLang + ProgramBench hooks |
+| `programbench_rollout.py` | Async Protocol B ACT–WRITE rollout (`generate` / `run_stream`), TITO token context, `PB_TRAIN_ACT_ONLY`, trajectory logging |
+| `pb_env.py` | Docker container lifecycle (`ProgramBenchWorkspace`), bash action parser, `TaskSpec`, `evaluate_submission` bridging `programbench.eval.eval.Evaluator` |
+| `prompts.py` | Cleanroom ACT prompt, Protocol B scalar summary, two-section WRITE prompt, `memory_format_ok` |
+| `programbench_judge.py` | Async 4-dimension LLM exploration judge (`explore_score = sum / 8.0`; graceful `None` fallback on transient API errors) |
+| `programbench_advantage.py` | `abs_gain` (default) and `grpo` ACT advantage post-processing; preserves exploration shaping & WRITE GRPO |
+| `programbench_rollout_filter.py` | `abs_gain`-aware zero-signal group filter (keeps all-invalid / all-positive ACT groups) |
+| `programbench_metrics.py` | Rollout/eval W&B metrics (`final_level`, `resolved_frac`, `near_resolved_frac`, `compile_ok_frac`, `level_by_episode/*`) |
+| `make_train_data.py` | Converts ProgramLab `instances.jsonl` or ProgramBench ID lists into Miles stream JSONLs |
+| `tests/` | Unit tests (`test_programbench_advantage.py`, `test_programbench_filter.py`, `test_programbench_rollout.py`) |
 
 ---
 
-## 6. Configuration Reference & Troubleshooting
+## 5. Key Environment Variables Reference
 
-### Key Environment Variables
-
-| Variable | Default | Purpose |
+| Variable | Default | Description |
 |---|---|---|
-| `PB_TRAIN_ACT_ONLY` | `0` | `1` = run WRITE in rollout for memory/judge, but do not train WRITE |
-| `CODEBASE_ACT_EXPLORE_BETA` | `0.3` | Weight on standardized judge `explore_score`; set `0` to disable judge |
-| `PB_ACT_ADV_MODE` | `abs_gain` | `abs_gain` (recommended) or `grpo` |
-| `PB_ACT_GAIN_SCALE` | `3.0` | Multiplier for positive `gain_k` in `abs_gain` mode |
-| `PB_ACT_INVALID_PENALTY` | `-0.3` | Penalty when an attempt fails to submit or compile |
-| `PB_TURNS` | `6` | Max recursive attempts per task stream |
-| `PB_BUDGET` | `32768` | Max context tokens per ACT attempt (also sets `CODEBASE_SEQ_LEN`) |
-| `PB_MAX_STEPS` | `60` | Max bash tool calls per ACT attempt |
-| `PB_CONTAINER_CPUS` / `PB_EVAL_CPUS` | `8` / `8` | CPU quota per ACT / Evaluator container |
+| `CODEBASE_HF_CKPT` | *(required)* | Local HuggingFace model directory |
+| `CODEBASE_TORCH_DIST` | *(required)* | Local Megatron `torch_dist` reference checkpoint directory |
+| `CODEBASE_PROMPT_DATA` | `examples/programbench/data/train_streams.jsonl` | Training stream JSONL |
+| `CODEBASE_EVAL_PROMPT_DATA` | `examples/programbench/data/heldout_streams.jsonl` | Held-out eval stream JSONL (used when `CODEBASE_EVAL_INTERVAL > 0`) |
+| `CODEBASE_SAVE_DIR` | `examples/programbench/runs/$RUN_ID/ckpt` | Megatron checkpoint output directory |
+| `CODEBASE_TRAJ_DIR` | `examples/programbench/runs/$RUN_ID/traj` | Rollout trajectory JSON + `.act_full.json.gz` directory |
+| `PB_TRAIN_ACT_ONLY` | `0` | `1` = exclude WRITE samples from training (rollout still runs WRITE) |
+| `CODEBASE_ACT_EXPLORE_BETA` | `0.3` | Exploration reward shaping coefficient (`0` disables judge) |
+| `PB_JUDGE_API_KEY` | `$OPENAI_API_KEY` | API key for the exploration judge |
+| `PB_JUDGE_MODEL` | `gpt-5.1` | Judge model (`PB_JUDGE_REASONING_EFFORT=none` for reasoning models) |
+| `PB_ACT_ADV_MODE` | `abs_gain` | `abs_gain` or `grpo` |
+| `PB_ACT_GAIN_SCALE` / `PB_ACT_INVALID_PENALTY` | `3.0` / `-0.3` | `abs_gain` positive scale and invalid-submit penalty |
+| `PB_TURNS` / `PB_MAX_STEPS` / `PB_BUDGET` | `6` / `60` / `32768` | Attempts per stream, max bash calls per attempt, context token budget |
+| `PB_CONTAINER_CPUS` / `PB_EVAL_CPUS` | `8` / `8` | CPU limit per ACT / Evaluator container (lower if CPU cores < 128) |
 | `CODEBASE_NGPU` / `CODEBASE_TP` | `8` / `2` | GPU count and Megatron tensor parallel size |
-| `CODEBASE_ROLLOUT_BATCH_SIZE` / `CODEBASE_N_SAMPLES` | `2` / `8` | Prompts per rollout × sibling streams per prompt (= 16 concurrent streams) |
-| `CODEBASE_EVAL_INTERVAL` | `8` | Held-out eval cadence (`0` disables periodic eval) |
-| `PROGRAMBENCH_DOCKER_EXECUTABLE` | auto (`docker` / `pbdocker`) | Container CLI binary |
-| `CODEBASE_HF_CKPT` / `CODEBASE_TORCH_DIST` | *(required)* | Local HF model directory and Megatron `torch_dist` directory |
-| `CODEBASE_SAVE_DIR` / `CODEBASE_TRAJ_DIR` | `examples/programbench/runs/$RUN_ID/{ckpt,traj}` | Output paths for checkpoints and rollout trajectories |
-| `PB_WORK_TMPDIR` | `$TMPDIR` / OS default | Scratch directory for transient per-turn submission tarballs |
-
-### Repository Layout
-
-| File | Role |
-|---|---|
-| `prompts.py` | Official ProgramBench ACT cleanroom prompt, Protocol B scalar summary, two-section WRITE prompt, `memory_format_ok` |
-| `pb_env.py` | Cleanroom container lifecycle (`docker` or `pbdocker`/enroot), safe `restore_workspace` / `pack_submission`, bash action parser, official `Evaluator` bridge |
-| `programbench_rollout.py` | Recursive $T$-attempt ACT–WRITE rollout (`generate` / `run_stream`), TITO thinking token context, Protocol B carry-best-workspace, `PB_TRAIN_ACT_ONLY` |
-| `programbench_advantage.py` | `abs_gain` (default) and `grpo` ACT advantage post-processing (preserves ACT exploration shaping & WRITE GRPO) |
-| `programbench_rollout_filter.py` | `abs_gain`-aware zero-gradient group filter |
-| `programbench_judge.py` | Async LLM exploration judge (`gpt-5.1` default, `reasoning_effort=none`) |
-| `programbench_metrics.py` | Stream metrics (`final_level`, `resolved_frac`, `near_resolved_frac`, `compile_ok_frac`, `level_by_episode/*`) |
-| `make_train_data.py` | Build Miles train/held-out JSONL streams from ProgramLab `instances.jsonl` or ProgramBench ID lists |
-| `run_programbench_qwen3.5_4B.sh` | Core Miles Megatron + SGLang launcher |
-| `train_4b_rime_absgain.sh` | Top-level wrapper for Co-train / ACT-only / ACT-only + Explore |
-| `tests/` | Unit tests for advantage, filter, and end-to-end mocked Protocol B rollout |
-
-### Common Troubleshooting
-
-- **CPU oversubscription / command timeouts**: With `CODEBASE_ROLLOUT_BATCH_SIZE=2` and `CODEBASE_N_SAMPLES=8`, up to 16 containers run concurrently. Lower `PB_CONTAINER_CPUS` / `PB_EVAL_CPUS` (e.g., to `4`) on nodes with fewer than 128 CPU cores.
-- **Disk fills up during long runs**: Container layers, transient submission tarballs (`PB_WORK_TMPDIR`), and checkpoints grow over time. Run `docker system prune -f` between runs (keeping pre-pulled images) and set `CODEBASE_SAVE_DIR`, `CODEBASE_TRAJ_DIR`, and `PB_WORK_TMPDIR` to a storage volume with plenty of free space.
-- **Judge API warnings (`judge coverage X/Y`)**: The judge is non-fatal by design—transient HTTP/timeout failures degrade gracefully without crashing training. Verify `PB_JUDGE_API_KEY` and `PB_JUDGE_MODEL` (for OpenAI `gpt-5.1`, keep `PB_JUDGE_REASONING_EFFORT=none`).
-- **Stale containers after a crash**: On standard Docker, stop leftover containers with `docker ps -q --filter ancestor=... | xargs -r docker rm -f`; on `pbdocker`/enroot, run `pbdocker sweep`.
+| `CODEBASE_ROLLOUT_BATCH_SIZE` / `CODEBASE_N_SAMPLES` | `2` / `8` | Prompts per rollout × sibling streams per prompt (16 concurrent streams) |
+| `PROGRAMBENCH_DOCKER_EXECUTABLE` | auto (`docker`) | Container CLI binary |
+| `PB_WORK_TMPDIR` | `$TMPDIR` / OS default | Scratch directory for transient per-turn `submission.tar.gz` archives |

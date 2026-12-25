@@ -105,9 +105,21 @@ class TaskSpec:
         )
 
     @property
+    def evaluator_image_and_tag(self) -> tuple[str, str]:
+        """Return (image_name, image_tag) passed to programbench.eval.eval.Evaluator.
+
+        Uses ``self.image`` directly (e.g. ``ghcr.io/programlab-agent/programlab:<id>`` for
+        ProgramLab, ``programbench/<id_1776>:task_cleanroom_v6`` for ProgramBench) so both
+        pre-tagged images and direct GHCR pulls work without manual ``docker tag``.
+        """
+        if ":" in self.image:
+            name, tag = self.image.rsplit(":", 1)
+            return name, tag
+        return f"{self.docker_org}/{self.instance_id.replace('__', '_1776_')}", self.image_tag
+
+    @property
     def evaluator_image_name(self) -> str:
-        """Image name (without tag) expected by programbench.eval.eval.Evaluator."""
-        return f"{self.docker_org}/{self.instance_id.replace('__', '_1776_')}"
+        return self.evaluator_image_and_tag[0]
 
 
 @dataclass
@@ -460,14 +472,15 @@ def evaluate_submission(
         expected = get_expected_tests(inst)
         blob_dir = get_blob_dir(task.instance_id)
 
+    eval_image_name, eval_image_tag = task.evaluator_image_and_tag
     evaluator = pb_eval.Evaluator(
-        image_name=task.evaluator_image_name,
+        image_name=eval_image_name,
         solution_branch="submission",
         submission_archive=Path(submission_tar),
         blob_dir=blob_dir,
         tests_branches=active_branches,
         remove_hashes=inst.get("eval_clean_hashes", []),
-        image_tag=task.image_tag,
+        image_tag=eval_image_tag,
         tests_by_branch=tests_by_branch,
         ignored_tests=ignored,
         ignored_branches=ignored_branches,

@@ -382,6 +382,10 @@ def test_make_train_data_filters_and_decontaminates(tmp_path):
     assert [r["prompt"] for r in emitted] == ["org__a.111"]
     assert emitted[0]["metadata"]["turns"] == 6
     assert emitted[0]["metadata"]["task"]["docker_org"] == "ghcr.io/programlab-agent"
+    spec_lab = PBE.TaskSpec.from_dict(emitted[0]["metadata"]["task"])
+    assert spec_lab.evaluator_image_and_tag == ("ghcr.io/programlab-agent/programlab", "org__a.111")
+    spec_pb = PBE.TaskSpec.from_dict({"instance_id": "org__a.111", "dataset": "programbench"})
+    assert spec_pb.evaluator_image_and_tag == ("programbench/org_1776_a.111", "task_cleanroom_v6")
 
 
 def test_act_only_modes_with_and_without_explore(monkeypatch):
