@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Recursive RIME + abs_gain training wrapper on ProgramLab / ProgramBench (Protocol B).
 #
-# Supports three training modes via environment variables:
-#   1. Co-train (ACT + WRITE + explore):  PB_TRAIN_ACT_ONLY=0 CODEBASE_ACT_EXPLORE_BETA=0.3 (default)
-#   2. ACT-only (no explore):             PB_TRAIN_ACT_ONLY=1 CODEBASE_ACT_EXPLORE_BETA=0
-#   3. ACT-only + exploration reward:     PB_TRAIN_ACT_ONLY=1 CODEBASE_ACT_EXPLORE_BETA=0.3
+# Supports four training experiments via environment variables:
+#   1. Co-Train (with exploration reward):         PB_TRAIN_ACT_ONLY=0 CODEBASE_ACT_EXPLORE_BETA=0.3 (default)
+#   2. Act Only (with exploration reward):         PB_TRAIN_ACT_ONLY=1 CODEBASE_ACT_EXPLORE_BETA=0.3
+#   3. Act Only without Exploration Reward:        PB_TRAIN_ACT_ONLY=1 CODEBASE_ACT_EXPLORE_BETA=0
+#   4. Co-Train without Exploration Reward:        PB_TRAIN_ACT_ONLY=0 CODEBASE_ACT_EXPLORE_BETA=0
 #
 # See examples/programbench/README.md for full environment, Docker, and launch instructions.
 set -euo pipefail

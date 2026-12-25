@@ -2,7 +2,7 @@
 
 Recursive RIME (ACT–WRITE memory continual learning) + `abs_gain` RL training on **ProgramLab** (1,261 tasks) and **ProgramBench** (200 held-out tasks) under **Protocol B** (per-attempt scalar hidden-test pass rate + `carry best_workspace`).
 
-This document is written as a **self-contained, environment-agnostic runbook** so an engineer or coding agent (Claude Code, Codex, Antigravity, etc.) can read it alongside the code, verify every prerequisite, and launch any of the three training modes without guessing cluster-specific paths or hidden flags.
+This document is written as a **self-contained, environment-agnostic runbook** so an engineer or coding agent (Claude Code, Codex, Antigravity, etc.) can read it alongside the code, verify every prerequisite, and launch any of the four training experiments without guessing cluster-specific paths or hidden flags.
 
 ---
 
@@ -180,20 +180,20 @@ Verify in stdout:
 
 ---
 
-## 3. Training Modes: Co-train, ACT-only, and ACT-only + Exploration Reward
+## 3. Four Training Experiments
 
-All three modes run the **identical rollout loop** (WRITE still executes after every attempt so the carry-forward memory is updated and injected into subsequent attempts). Two environment variables switch cleanly between modes:
+All four experiments run the **identical rollout loop** (WRITE still executes after every attempt so the carry-forward memory is updated and injected into subsequent attempts). Both **Co-Train** and **Act Only** have the exploration reward enabled by default (`CODEBASE_ACT_EXPLORE_BETA=0.3`); set `CODEBASE_ACT_EXPLORE_BETA=0` for the "without Exploration Reward" ablations.
 
-| Mode | `PB_TRAIN_ACT_ONLY` | `CODEBASE_ACT_EXPLORE_BETA` | ACT Task Grad (`abs_gain`) | ACT Explore Shaping (`beta * judge`) | WRITE Grad (`gated_windowed` GRPO) | Judge API Key Needed? |
+| Experiment | `PB_TRAIN_ACT_ONLY` | `CODEBASE_ACT_EXPLORE_BETA` | ACT Task Grad (`abs_gain`) | ACT Explore Shaping (`beta * judge`) | WRITE Grad (`gated_windowed` GRPO) | Judge API Key Needed? |
 |---|:---:|:---:|:---:|:---:|:---:|:---:|
-| **Co-train (Full RIME)** | `0` (default) | `0.3` (default) | Yes | Yes | Yes | Yes |
-| **Co-train (No Explore)** | `0` | `0` | Yes | No | Yes | No |
-| **ACT-only** | `1` | `0` | Yes | No | No | No |
-| **ACT-only + Exploration Reward** | `1` | `0.3` | Yes | Yes | No | Yes |
+| **1. Co-Train** | `0` (default) | `0.3` (default) | Yes | Yes | Yes | Yes |
+| **2. Act Only** | `1` | `0.3` (default) | Yes | Yes | No | Yes |
+| **3. Act Only without Exploration Reward** | `1` | `0` | Yes | No | No | No |
+| **4. Co-Train without Exploration Reward** | `0` (default) | `0` | Yes | No | Yes | No |
 
-*(`CODEBASE_TRAIN_ACT_ONLY=1` is accepted as an alias for `PB_TRAIN_ACT_ONLY=1`.)*
+*(`CODEBASE_TRAIN_ACT_ONLY=1` is accepted as an alias for `PB_TRAIN_ACT_ONLY=1`. To enable periodic held-out evaluation on any run, set `CODEBASE_EVAL_INTERVAL=8` and `CODEBASE_EVAL_PROMPT_DATA=examples/programbench/data/heldout_streams.jsonl`.)*
 
-### 3.1 Start Co-train (ACT + WRITE + Exploration Reward)
+### 3.1 Co-Train (Default: with Exploration Reward)
 
 Trains both ACT (`abs_gain` + exploration reward shaping) and WRITE (`gated_windowed` improvement reward over `level_seq`):
 
@@ -212,16 +212,15 @@ CODEBASE_USE_WANDB=1 \
 bash examples/programbench/train_4b_rime_absgain.sh
 ```
 
-*(For Co-train **without** exploration reward, change `CODEBASE_ACT_EXPLORE_BETA=0` and omit `PB_JUDGE_API_KEY`. To enable periodic held-out eval, set `CODEBASE_EVAL_INTERVAL=8` and `CODEBASE_EVAL_PROMPT_DATA=examples/programbench/data/heldout_streams.jsonl`.)*
+### 3.2 Act Only (Default: with Exploration Reward)
 
-### 3.2 Start ACT-only (No Exploration Reward)
-
-WRITE still generates memory during rollout so ACT receives the same memory-augmented context, **but WRITE samples are dropped before training** and the exploration judge is disabled:
+WRITE still runs during rollout to produce updated memories $M_k$, and the LLM judge scores each delta $M_{k-1} \to M_k$ to add `+ beta * norm(explore_score)` to ACT advantages, **while WRITE samples themselves are excluded from the training batch**:
 
 ```bash
 CODEBASE_RUN_ID="pb-4b-actonly" \
 PB_TRAIN_ACT_ONLY=1 \
-CODEBASE_ACT_EXPLORE_BETA=0 \
+CODEBASE_ACT_EXPLORE_BETA=0.3 \
+PB_JUDGE_API_KEY="<OPENAI_API_KEY>" \
 CODEBASE_HF_CKPT="<MODEL_DIR>/Qwen3.5-4B" \
 CODEBASE_TORCH_DIST="<MODEL_DIR>/Qwen3.5-4B_torch_dist" \
 CODEBASE_SAVE_DIR="<RUN_DIR>/pb-4b-actonly/ckpt" \
@@ -232,19 +231,36 @@ CODEBASE_USE_WANDB=1 \
 bash examples/programbench/train_4b_rime_absgain.sh
 ```
 
-### 3.3 Start ACT-only + Exploration Reward
+### 3.3 Act Only without Exploration Reward
 
-WRITE still runs during rollout to produce updated memories $M_k$, and the LLM judge scores each delta $M_{k-1} \to M_k$ to add `+ beta * norm(explore_score)` to ACT advantages, **while WRITE samples themselves are excluded from the training batch**:
+WRITE still generates memory during rollout so ACT sees the same memory-augmented context, **but WRITE samples are excluded from training** and the exploration judge is disabled (only ACT `abs_gain` task gradients):
 
 ```bash
-CODEBASE_RUN_ID="pb-4b-actonly-explore" \
+CODEBASE_RUN_ID="pb-4b-actonly-noexplore" \
 PB_TRAIN_ACT_ONLY=1 \
-CODEBASE_ACT_EXPLORE_BETA=0.3 \
-PB_JUDGE_API_KEY="<OPENAI_API_KEY>" \
+CODEBASE_ACT_EXPLORE_BETA=0 \
 CODEBASE_HF_CKPT="<MODEL_DIR>/Qwen3.5-4B" \
 CODEBASE_TORCH_DIST="<MODEL_DIR>/Qwen3.5-4B_torch_dist" \
-CODEBASE_SAVE_DIR="<RUN_DIR>/pb-4b-actonly-explore/ckpt" \
-CODEBASE_TRAJ_DIR="<RUN_DIR>/pb-4b-actonly-explore/traj" \
+CODEBASE_SAVE_DIR="<RUN_DIR>/pb-4b-actonly-noexplore/ckpt" \
+CODEBASE_TRAJ_DIR="<RUN_DIR>/pb-4b-actonly-noexplore/traj" \
+CODEBASE_PROMPT_DATA="examples/programbench/data/train_streams.jsonl" \
+CODEBASE_EVAL_INTERVAL=0 \
+CODEBASE_USE_WANDB=1 \
+bash examples/programbench/train_4b_rime_absgain.sh
+```
+
+### 3.4 Co-Train without Exploration Reward
+
+Trains both ACT (pure `abs_gain`, no exploration judge) and WRITE (`gated_windowed` improvement reward over `level_seq`):
+
+```bash
+CODEBASE_RUN_ID="pb-4b-cotrain-noexplore" \
+PB_TRAIN_ACT_ONLY=0 \
+CODEBASE_ACT_EXPLORE_BETA=0 \
+CODEBASE_HF_CKPT="<MODEL_DIR>/Qwen3.5-4B" \
+CODEBASE_TORCH_DIST="<MODEL_DIR>/Qwen3.5-4B_torch_dist" \
+CODEBASE_SAVE_DIR="<RUN_DIR>/pb-4b-cotrain-noexplore/ckpt" \
+CODEBASE_TRAJ_DIR="<RUN_DIR>/pb-4b-cotrain-noexplore/traj" \
 CODEBASE_PROMPT_DATA="examples/programbench/data/train_streams.jsonl" \
 CODEBASE_EVAL_INTERVAL=0 \
 CODEBASE_USE_WANDB=1 \
