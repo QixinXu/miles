@@ -9,7 +9,7 @@ Example (ProgramLab easy training pool, strictly excluding ProgramBench held-out
       --dataset programlab \
       --difficulty easy \
       --max-loc 5000 \
-      --turns 6 \
+      --turns 8 \
       --out examples/programbench/data/programlab_easy_train.jsonl
 """
 
@@ -78,7 +78,7 @@ def main() -> None:
     ap.add_argument("--id-list", type=Path, help="Plaintext list of instance_ids (e.g. ProgramBench subset50.txt)")
     ap.add_argument("--dataset", choices=("programlab", "programbench"), default="programlab")
     ap.add_argument("--split", default="train")
-    ap.add_argument("--turns", type=int, default=6)
+    ap.add_argument("--turns", type=int, default=8)
     ap.add_argument("--difficulty", nargs="*", default=None, help="Filter difficulties (e.g. easy medium)")
     ap.add_argument("--language", nargs="*", default=None, help="Filter languages (e.g. go rs cpp)")
     ap.add_argument("--max-loc", type=int, default=0, help="Keep tasks with loc <= max-loc (0 = no cap)")

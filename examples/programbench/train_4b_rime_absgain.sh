@@ -46,7 +46,7 @@ export PB_JUDGE_MODEL="${PB_JUDGE_MODEL:-gpt-5.1}"
 export PB_JUDGE_REASONING_EFFORT="${PB_JUDGE_REASONING_EFFORT:-none}"
 
 # --- Recursive episode budget & container limits ---
-export PB_TURNS="${PB_TURNS:-6}"
+export PB_TURNS="${PB_TURNS:-8}"
 export PB_BUDGET="${PB_BUDGET:-32768}"
 export PB_MAX_STEPS="${PB_MAX_STEPS:-60}"
 export PB_CMD_TIMEOUT="${PB_CMD_TIMEOUT:-180}"

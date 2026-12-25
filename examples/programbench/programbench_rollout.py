@@ -56,7 +56,7 @@ def _env_flag(name: str, default: bool) -> bool:
 def episode_config(meta: dict[str, Any]) -> SimpleNamespace:
     """Episode and WRITE limits shared by train and eval."""
     return SimpleNamespace(
-        turns=int(_env("PB_TURNS", "") or meta.get("turns") or 6),
+        turns=int(_env("PB_TURNS", "") or meta.get("turns") or 8),
         budget=int(_env("PB_BUDGET", "32768")),
         min_gen=int(_env("PB_MIN_GEN", "256")),
         max_steps=int(_env("PB_MAX_STEPS", "60")),

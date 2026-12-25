@@ -85,8 +85,8 @@ Expected: `loaded tasks: >= 1261`.
 
 Both datasets are **already generated and checked into `examples/programbench/data/`**:
 
-- **Train set**: [`examples/programbench/data/train_streams.jsonl`](data/train_streams.jsonl) — **1,261 ProgramLab tasks** (`dataset="programlab"`, `turns=6`, zero repo overlap with ProgramBench).
-- **Test / Eval set**: [`examples/programbench/data/heldout_streams.jsonl`](data/heldout_streams.jsonl) — **50 ProgramBench tasks** (`dataset="programbench"`, `turns=6`), evaluated every **10 training steps** (`CODEBASE_EVAL_INTERVAL=10`, `CODEBASE_N_EVAL_SAMPLES=1` = 50 eval streams per evaluation, plus step-0 baseline with `CODEBASE_EVAL_BEFORE_TRAIN=1`).
+- **Train set**: [`examples/programbench/data/train_streams.jsonl`](data/train_streams.jsonl) — **1,261 ProgramLab tasks** (`dataset="programlab"`, `turns=8`, zero repo overlap with ProgramBench).
+- **Test / Eval set**: [`examples/programbench/data/heldout_streams.jsonl`](data/heldout_streams.jsonl) — **fixed 50 ProgramBench tasks** (`dataset="programbench"`, `turns=8`, committed directly to git so every evaluation runs the exact same 50 tasks in deterministic order). Evaluated every **10 training steps** (`CODEBASE_EVAL_INTERVAL=10`, `CODEBASE_N_EVAL_SAMPLES=1` = all 50 fixed test tasks per eval, plus step-0 baseline with `CODEBASE_EVAL_BEFORE_TRAIN=1`).
 
 You do **not** need to regenerate these files unless you want a custom subset. If you do want to regenerate or filter them:
 
@@ -95,7 +95,7 @@ You do **not** need to regenerate these files unless you want a custom subset. I
 python3 examples/programbench/make_train_data.py \
   --instances "$PROGRAMLAB_DIR/instances.jsonl" \
   --dataset programlab \
-  --turns 6 \
+  --turns 8 \
   --out examples/programbench/data/train_streams.jsonl
 
 # Build a custom ProgramBench eval file from an ID list (one instance_id per line)
@@ -103,7 +103,7 @@ python3 examples/programbench/make_train_data.py \
   --id-list <path/to/heldout_ids.txt> \
   --dataset programbench \
   --split eval \
-  --turns 6 \
+  --turns 8 \
   --out examples/programbench/data/heldout_streams.jsonl
 ```
 
@@ -289,7 +289,7 @@ bash examples/programbench/train_4b_rime_absgain.sh
 
 ### Protocol B + `abs_gain` Summary
 
-Each training prompt row is a stream of up to `PB_TURNS` (default `6`) attempts on one task:
+Each training prompt row is a stream of up to `PB_TURNS` (default `8`) attempts on one task:
 
 1. **Workspace Carry**: Attempt $k$ starts in a fresh offline container with the highest-scoring previous `submission.tar.gz` restored into `/workspace` (excluding `./executable`, so the reference binary stays intact), plus the carry-forward memory and the previous attempt's scalar outcome (`compile_ok`, `passed/total`, kept vs. reverted).
 2. **Monotonic Progress**:
@@ -340,7 +340,7 @@ Each training prompt row is a stream of up to `PB_TURNS` (default `6`) attempts 
 | `PB_JUDGE_MODEL` | `gpt-5.1` | Judge model (`PB_JUDGE_REASONING_EFFORT=none` for reasoning models) |
 | `PB_ACT_ADV_MODE` | `abs_gain` | `abs_gain` or `grpo` |
 | `PB_ACT_GAIN_SCALE` / `PB_ACT_INVALID_PENALTY` | `3.0` / `-0.3` | `abs_gain` positive scale and invalid-submit penalty |
-| `PB_TURNS` / `PB_MAX_STEPS` / `PB_BUDGET` | `6` / `60` / `32768` | Attempts per stream, max bash calls per attempt, context token budget |
+| `PB_TURNS` / `PB_MAX_STEPS` / `PB_BUDGET` | `8` / `60` / `32768` | Attempts per stream, max bash calls per attempt, context token budget |
 | `PB_CONTAINER_CPUS` / `PB_EVAL_CPUS` | `8` / `8` | CPU limit per ACT / Evaluator container (lower if CPU cores < 128) |
 | `CODEBASE_NGPU` / `CODEBASE_TP` | `8` / `2` | GPU count and Megatron tensor parallel size |
 | `CODEBASE_ROLLOUT_BATCH_SIZE` / `CODEBASE_N_SAMPLES` | `2` / `8` | Prompts per rollout × sibling streams per prompt (16 concurrent streams) |

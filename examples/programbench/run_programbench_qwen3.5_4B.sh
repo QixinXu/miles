@@ -231,7 +231,7 @@ RUNTIME_ENV_JSON="{
     \"PROGRAMBENCH_DOCKER_ORG\": \"${PROGRAMBENCH_DOCKER_ORG:-ghcr.io/programlab-agent}\",
     \"PROGRAMBENCH_HF_REPO\": \"${PROGRAMBENCH_HF_REPO:-Program-Lab/ProgramLab-Tests}\",
     \"HF_HOME\": \"${HF_HOME:-}\",
-    \"PB_TURNS\": \"${PB_TURNS:-6}\",
+    \"PB_TURNS\": \"${PB_TURNS:-8}\",
     \"PB_BUDGET\": \"${PB_BUDGET:-32768}\",
     \"PB_MIN_GEN\": \"${PB_MIN_GEN:-256}\",
     \"PB_MAX_STEPS\": \"${PB_MAX_STEPS:-60}\",
