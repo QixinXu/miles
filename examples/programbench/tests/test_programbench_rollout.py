@@ -123,28 +123,37 @@ def test_parse_bash_action_tool_call_and_fenced():
     assert d.error is not None
 
 
-def test_unconfigured_prompt_guards():
-    # Both WRITE prompt and judge prompt are intentionally blank placeholders for the user.
-    assert not PBP.write_prompts_configured()
-    assert not PBJ.judge_prompt_configured()
+def test_prompts_configured_and_message_building():
+    assert PBP.write_prompts_configured()
+    assert PBJ.judge_prompt_configured()
 
-    with pytest.raises(NotImplementedError):
-        PBP.build_write_messages("", "transcript")
-
-    with pytest.raises(NotImplementedError):
-        asyncio.run(PBJ.judge_explore("", "some memory"))
-
-
-def test_memory_format_ok_with_custom_sections():
-    pats = (
-        re.compile(r"^###\s*Spec\s*$", re.M),
-        re.compile(r"^###\s*Lessons\s*$", re.M),
+    msgs = PBP.build_write_messages(
+        "### Specification & Behavior\n- a\n- b\n\n### Attempts & Lessons\n- c\n- d",
+        "[user]\nrun tests",
+        eval_summary="Previous attempt (turn 1): compile OK, 40/100 (40.0%).",
     )
-    good = "### Spec\n- flag -v prints version\n- exit 2 on bad arg\n\n### Lessons\n- build with go build\n- test edge cases"
-    assert PBP.memory_format_ok(good, prev_memory="", section_patterns=pats)
-    assert not PBP.memory_format_ok(good, prev_memory=good, section_patterns=pats)
-    assert not PBP.memory_format_ok("### Spec\n- only one\n### Lessons\n- a\n- b", section_patterns=pats)
-    assert not PBP.memory_format_ok(good + "\nCOMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT", section_patterns=pats)
+    assert len(msgs) == 3
+    assert msgs[0]["role"] == "system" and "MEMORY" in msgs[0]["content"]
+    assert "[Evaluation outcome]" in msgs[1]["content"]
+    assert "### Specification & Behavior" in msgs[2]["content"]
+    assert "### Attempts & Lessons" in msgs[2]["content"]
+
+
+def test_memory_format_ok_default_sections():
+    good = (
+        "### Specification & Behavior\n"
+        "- flag -v prints version string to stdout\n"
+        "- invalid flag exits with code 2 and writes usage to stderr\n\n"
+        "### Attempts & Lessons\n"
+        "- turn 1 compiled and passed 40/100 hidden tests (kept as best)\n"
+        "- next lead: probe stdin piping and --json formatting against ./executable"
+    )
+    assert PBP.memory_format_ok(good, prev_memory="")
+    assert not PBP.memory_format_ok(good, prev_memory=good)
+    assert not PBP.memory_format_ok("### Specification & Behavior\n- only one\n\n### Attempts & Lessons\n- a\n- b")
+    assert not PBP.memory_format_ok(good + "\n\n### Extra Section\n- x\n- y")
+    assert not PBP.memory_format_ok(good + "\nCOMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT")
+    assert not PBP.memory_format_ok(good + "\nAbove is the entire transcript")
 
 
 def test_protocol_b_rollout_carry_revert_and_early_stop(monkeypatch, tmp_path):
@@ -159,28 +168,37 @@ def test_protocol_b_rollout_carry_revert_and_early_stop(monkeypatch, tmp_path):
     monkeypatch.setenv("PB_BUDGET", "32768")
     monkeypatch.setenv("PB_WRITE_WINDOW", "2")
     monkeypatch.setenv("PB_WRITE_FORMAT_BONUS", "0.1")
-    monkeypatch.setenv("PB_ALLOW_UNCONFIGURED_PROMPTS", "1")
     monkeypatch.setenv("CODEBASE_ACT_EXPLORE_BETA", "0.3")
     monkeypatch.setenv("PB_TRAJ_DIR", str(tmp_path / "traj"))
+
+    def _mem(tag: str) -> str:
+        return (
+            f"think</think>### Specification & Behavior\n"
+            f"- observed fact {tag}a\n"
+            f"- observed fact {tag}b\n\n"
+            f"### Attempts & Lessons\n"
+            f"- attempt {tag} outcome and diagnosis\n"
+            f"- lead {tag}: probe edge flags against ./executable"
+        )
 
     tok = _FakeTokenizer()
     scripted = [
         # Turn 0 ACT (edit + submit) then WRITE
         "plan</think>```bash\necho v1\n```",
         "done</think>```bash\necho COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\n```",
-        "think</think>Memory after turn 0",
+        _mem("t0"),
         # Turn 1 ACT (edit + submit) then WRITE
         "plan</think>```bash\necho v2_bad\n```",
         "done</think>```bash\necho COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\n```",
-        "think</think>Memory after turn 1",
+        _mem("t1"),
         # Turn 2 ACT (edit + submit) then WRITE
         "plan</think>```bash\necho v3_broken\n```",
         "done</think>```bash\necho COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\n```",
-        "think</think>Memory after turn 2",
+        _mem("t2"),
         # Turn 3 ACT (edit + submit) then WRITE
         "plan</think>```bash\necho v4_perfect\n```",
         "done</think>```bash\necho COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\n```",
-        "think</think>Memory after turn 3",
+        _mem("t3"),
     ]
     backend = _ScriptedBackend(tok, scripted)
 
@@ -281,7 +299,6 @@ def test_protocol_b_early_stop_pads_level_seq_and_virtual_act(monkeypatch, tmp_p
     _FakeWorkspace.instances.clear()
     monkeypatch.setenv("PB_TURNS", "4")
     monkeypatch.setenv("PB_BUDGET", "32768")
-    monkeypatch.setenv("PB_ALLOW_UNCONFIGURED_PROMPTS", "1")
     monkeypatch.setenv("CODEBASE_ACT_EXPLORE_BETA", "0")
     monkeypatch.delenv("PB_TRAJ_DIR", raising=False)
 
@@ -290,7 +307,10 @@ def test_protocol_b_early_stop_pads_level_seq_and_virtual_act(monkeypatch, tmp_p
         tok,
         [
             "done</think>```bash\necho COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\n```",
-            "think</think>Memory after turn 0",
+            (
+                "think</think>### Specification & Behavior\n- a\n- b\n\n"
+                "### Attempts & Lessons\n- c\n- d"
+            ),
         ],
     )
     seed = Sample(

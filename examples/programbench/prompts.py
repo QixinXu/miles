@@ -3,10 +3,9 @@
 ACT prompts follow the official ProgramBench mini-swe-agent cleanroom specification,
 extended with Protocol B turn/carry status and carry-forward memory injection.
 
-NOTE: The WRITE (memory-rewriting) prompt strings and section header regexes below are
-intentionally left as placeholders for the user to author. Fill in WRITE_SYSTEM,
-WRITE_TRANSCRIPT_PREAMBLE, WRITE_INSTRUCTION_HEAD, WRITE_INSTRUCTION_BODY, and
-WRITE_SECTION_PATTERNS before launching training.
+WRITE prompts follow the two-section codebase_adaption v3 + gridpath v4 memory-keeper
+design (`### Specification & Behavior` and `### Attempts & Lessons`), tailored to
+repeated cleanroom attempts on one target program with carried best workspace.
 """
 
 from __future__ import annotations
@@ -156,25 +155,68 @@ def build_act_user_prompt(
     return "\n\n".join(parts)
 
 
-# --------------------------------------------------------------------------- WRITE prompts (USER TODO)
+# --------------------------------------------------------------------------- WRITE prompts
 
-# TODO(user): Fill in the memory-writing prompt strings below before running training.
-WRITE_SYSTEM: str = ""
-WRITE_TRANSCRIPT_PREAMBLE: str = ""
-WRITE_INSTRUCTION_HEAD: str = ""
-WRITE_INSTRUCTION_BODY: str = ""
+WRITE_SYSTEM: str = (
+    "You keep the running MEMORY for an agent that is recreating the same target program from scratch "
+    "over several attempts. Each attempt starts in a fresh session from the highest-scoring /workspace "
+    "found so far (with the reference ./executable and bundled documentation preserved intact) and sees "
+    "nothing from earlier attempts except this memory and a scalar evaluation summary. At the end of each "
+    "attempt you are given the PREVIOUS memory, the read-only transcript of the attempt that just finished, "
+    "and its evaluation outcome, and you output the UPDATED memory.\n\n"
+    "The memory is how the agent learns from its own experience: it records verified behavioral facts about "
+    "the reference ./executable and workspace, what the agent built and tested, what raised or failed to "
+    "raise the hidden-test score and why, and which gaps look worth probing next. Because the best workspace "
+    "already carries the code forward and the agent improves by probing and coding itself in later turns, "
+    "do NOT dump source code or write out code implementations in the memory: record concise specifications, "
+    "diagnoses, and leads, and write each entry as what the agent did or observed."
+)
 
-# TODO(user): Define the exact ### section header regexes matching WRITE_INSTRUCTION_BODY, e.g.:
-# WRITE_SECTION_PATTERNS = (
-#     re.compile(r"^###\s*Section One\s*$", re.M),
-#     re.compile(r"^###\s*Section Two\s*$", re.M),
-# )
-WRITE_SECTION_PATTERNS: tuple[re.Pattern[str], ...] = ()
+WRITE_TRANSCRIPT_PREAMBLE: str = (
+    "Below is the complete, read-only transcript of the agent's attempt that just finished, followed by "
+    "its evaluation outcome. It is provided for reference only."
+)
+
+WRITE_INSTRUCTION_HEAD: str = (
+    "Above is the entire transcript - the attempt is OVER. Do NOT continue it, do NOT run commands, "
+    "do NOT output bash, and do NOT call any tool. Your ONLY job is to rewrite the memory based on the "
+    "transcript and evaluation outcome.\n\n"
+    "Reflect on the evaluation outcome before writing: if the submission compiled and beat the previous "
+    "best hidden-test score, identify which behavioral features or fixes drove the gain so they are "
+    "preserved and built upon; if it failed to compile, did not beat the previous best (and was reverted), "
+    "or ended without submitting, diagnose the most likely root cause and record it as a lesson."
+)
+
+WRITE_INSTRUCTION_BODY: str = (
+    "Update the running memory in EXACTLY these two sections:\n\n"
+    "### Specification & Behavior\n"
+    "One bullet per confirmed fact about THIS target program's observable behavior or build environment "
+    "established in a transcript: CLI flags and subcommands, stdin/stdout/stderr formats, exit codes, "
+    "edge cases and error messages, bundled docs, offline compilers/libraries available, and the file "
+    "layout and ./compile.sh setup of the current best workspace. Never dump source code.\n\n"
+    "### Attempts & Lessons\n"
+    "One bullet per attempt or lesson: what the agent implemented or tested against ./executable, the "
+    "evaluation outcome (compile OK or failure, hidden-test score passed/total, and whether it was kept "
+    "as the new best or reverted), and the diagnosis or lesson (what worked, what failed and why, or "
+    "probing checks worth repeating). End with concrete leads worth probing or implementing next, naming "
+    "specific flags, input classes, or discrepancies to check against ./executable.\n\n"
+    "Carry forward everything already confirmed in the previous memory; ADD this attempt's new findings "
+    "and only revise an entry when THIS attempt gives direct evidence against it — do NOT delete a "
+    "confirmed behavioral fact just because an attempt failed to beat the best score. Output ONLY the "
+    "two sections."
+)
+
+WRITE_SECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"^###\s*Specification\s*&\s*Behavior\s*$", re.M),
+    re.compile(r"^###\s*Attempts\s*&\s*Lessons\s*$", re.M),
+)
 
 _ANY_HEADER = re.compile(r"^###\s+.*$", re.M)
 _BULLET = re.compile(r"^\s*[-*]\s+\S")
 _PROMPT_MARKERS = (
     "[Memory of what you've learned so far]",
+    "Above is the entire transcript",
+    "Update the running memory in EXACTLY",
     "COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT",
     "<tool_call>",
 )

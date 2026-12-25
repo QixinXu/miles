@@ -5,27 +5,21 @@ Recursive RIME training and evaluation on **ProgramLab** (1,261 training environ
 feedback + `carry best_workspace`) and `abs_gain` ACT advantage estimation adapted from
 `examples/gridpath`.
 
-## Prompt Placeholders (Fill In Before Training)
+## Memory & Judge Prompts
 
-Two prompt definitions are intentionally left empty for manual authoring:
-
-1. **Memory WRITE prompt & section schema** — [`prompts.py`](prompts.py):
-   - `WRITE_SYSTEM`
-   - `WRITE_TRANSCRIPT_PREAMBLE`
-   - `WRITE_INSTRUCTION_HEAD`
-   - `WRITE_INSTRUCTION_BODY`
-   - `WRITE_SECTION_PATTERNS` (regex tuple for `memory_format_ok`)
-2. **Exploration judge rubric** — [`programbench_judge.py`](programbench_judge.py):
-   - `SYSTEM_PROMPT` (4 equal-weighted dimensions `0..2`, `/ 8.0`)
-
-Both raise `NotImplementedError` at runtime if left empty so runs cannot silently train on
-unconfigured prompts.
+- **Memory WRITE prompt** ([`prompts.py`](prompts.py)): two-section memory-keeper format
+  (`### Specification & Behavior` and `### Attempts & Lessons`) following `codebase_adaption` v3
+  sandwich framing and `gridpath` v4 attribution rules, forbidding source-code dumps while
+  capturing probed specifications, build/eval diagnoses, and next-turn leads.
+- **Exploration judge rubric** ([`programbench_judge.py`](programbench_judge.py)): 4 equal-weighted
+  dimensions (`new_discoveries`, `error_correction`, `verification_targets`, `non_redundant_change`,
+  each `0..2`, `explore_score = sum / 8.0`).
 
 ## Repository Layout
 
 | File | Role |
 |---|---|
-| `prompts.py` | Official ProgramBench ACT cleanroom prompt, Protocol B scalar summary, WRITE prompt placeholders, `memory_format_ok` |
+| `prompts.py` | Official ProgramBench ACT cleanroom prompt, Protocol B scalar summary, two-section WRITE prompt, `memory_format_ok` |
 | `pb_env.py` | Cleanroom container lifecycle (`docker` or `pbdocker`/enroot), safe `restore_workspace` / `pack_submission`, bash action parser, official `Evaluator` bridge |
 | `programbench_rollout.py` | Recursive $T$-attempt ACT–WRITE rollout (`generate` / `run_stream`), TITO thinking token context, Protocol B carry-best-workspace |
 | `programbench_advantage.py` | `abs_gain` (default) and `grpo` ACT advantage post-processing (preserves ACT exploration shaping & WRITE GRPO) |
