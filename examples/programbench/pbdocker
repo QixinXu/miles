@@ -316,6 +316,10 @@ def cmd_exec(args: list[str]) -> int:
     exec_cmd.append(f"instance://{meta['cid']}")
     exec_cmd.extend(inner_cmd)
 
+    try:
+        os.setsid()
+    except OSError:
+        pass
     os.execvpe(APPTAINER, exec_cmd, _clean_host_env())
     return 0
 
