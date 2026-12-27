@@ -19,6 +19,13 @@ cd miles
 pip install programbench==1.2.4
 ```
 
+> **Miles container (`miles_dev.sif`) dependency note:** Installing `programbench==1.2.4` with full dependencies upgrades `huggingface-hub` to `2.8+`, which conflicts with `transformers 5.6` (`huggingface-hub<2.0`) inside `miles_dev.sif`. Inside a Miles container, install into a target directory with `--no-deps` and append it to `PYTHONPATH`:
+> ```bash
+> pip install --no-deps --target /scratch/$USER/pb_pydeps \
+>   programbench==1.2.4 junitparser==5.0.3 typer==0.30.1 shellingham==1.5.4 annotated-doc==0.0.7
+> export PYTHONPATH="/scratch/$USER/pb_pydeps:${PYTHONPATH:-}"
+> ```
+
 **Verify (no GPU or Docker required):**
 ```bash
 pytest examples/programbench/tests -q
@@ -50,6 +57,26 @@ newgrp docker
 docker info >/dev/null
 docker run --rm --network none ghcr.io/programlab-agent/programlab:filosottile__mkcert.2a46726 ls -la /workspace
 ```
+
+#### Rootless Apptainer on HPC Nodes Without Docker (e.g., Babel)
+
+On HPC compute nodes without a Docker daemon (or `/etc/subuid` for rootless podman), use the bundled Apptainer-backed Docker CLI shim [`examples/programbench/pbdocker`](pbdocker):
+
+```bash
+export PROGRAMBENCH_DOCKER_EXECUTABLE="$PWD/examples/programbench/pbdocker"
+export PBDOCKER_ROOT="/scratch/$USER/pbdocker"   # SIF cache, overlays, commits (needs NVMe /scratch)
+export PB_WORK_TMPDIR="/scratch/$USER/pb_tmp"
+
+"$PROGRAMBENCH_DOCKER_EXECUTABLE" info
+"$PROGRAMBENCH_DOCKER_EXECUTABLE" pull ghcr.io/programlab-agent/programlab:filosottile__mkcert.2a46726
+```
+
+`pbdocker` handles the main HPC Apptainer pitfalls automatically:
+- **Isolates host `/scratch` and `/tmp`**: binds a fresh empty directory onto `/scratch` (overriding cluster `apptainer.conf` `bind path = /scratch` so agents cannot touch host scratch files) and a per-container `/scratch`-backed directory onto `/tmp` (avoiding `--containall`'s default 16 MB tmpfs OOM during Rust/Go/C++ compiles).
+- **Rootless offline DNS blackhole**: binds a user-writable `resolv.conf` onto `/etc/resolv.conf` so `programbench`'s `block_build_internet_dns` works without root.
+- **Fast teardown & CPU capping**: uses `apptainer instance stop -F` (avoids 10s SIGTERM stalls per test branch), maps `--cpus N` to `PYTEST_XDIST_AUTO_NUM_WORKERS=N` / `CARGO_BUILD_JOBS=N` / `GOMAXPROCS=N`, unsets `XDG_RUNTIME_DIR`/`DBUS_SESSION_BUS_ADDRESS`, and sets `PIP_NO_INDEX=1`.
+
+> **Important (no Apptainer-in-Apptainer nesting):** `apptainer instance start` must run on the **host OS** of the compute node, not nested inside another `apptainer exec miles_dev.sif` container. For offline eval, run the Python driver in a host venv calling SGLang HTTP endpoints running inside `miles_dev.sif`. For RL training when Miles itself runs inside `miles_dev.sif`, run `pbdocker` on the host side behind a host-node proxy (or run Miles outside Apptainer if a native host env is available).
 
 ### 1.3 Install ProgramLab Task Definitions & Hidden Tests
 
@@ -312,7 +339,8 @@ Each training prompt row is a stream of up to `PB_TURNS` (default `8`) attempts 
 | `train_4b_rime_absgain.sh` | Top-level entry point configuring all defaults and launching `run_programbench_qwen3.5_4B.sh` |
 | `run_programbench_qwen3.5_4B.sh` | Starts Ray and submits `train.py` with Megatron + SGLang + ProgramBench hooks |
 | `programbench_rollout.py` | Async Protocol B ACT–WRITE rollout (`generate` / `run_stream`), TITO token context, `PB_TRAIN_ACT_ONLY`, trajectory logging |
-| `pb_env.py` | Docker container lifecycle (`ProgramBenchWorkspace`), bash action parser, `TaskSpec`, `evaluate_submission` bridging `programbench.eval.eval.Evaluator` |
+| `pb_env.py` | Container lifecycle (`ProgramBenchWorkspace`), XML/JSON/fenced bash action parser, `TaskSpec`, `evaluate_submission` bridging `programbench.eval.eval.Evaluator` (with `programbench==1.2.4` compat & `pytest-rerunfailures` guard) |
+| `pbdocker` | Rootless Apptainer-backed Docker CLI shim for HPC nodes without Docker (e.g., Babel) |
 | `prompts.py` | Cleanroom ACT prompt, Protocol B scalar summary, two-section WRITE prompt, `memory_format_ok` |
 | `programbench_judge.py` | Async 4-dimension LLM exploration judge (`explore_score = sum / 8.0`; graceful `None` fallback on transient API errors) |
 | `programbench_advantage.py` | `abs_gain` (default) and `grpo` ACT advantage post-processing; preserves exploration shaping & WRITE GRPO |
@@ -340,9 +368,12 @@ Each training prompt row is a stream of up to `PB_TURNS` (default `8`) attempts 
 | `PB_JUDGE_MODEL` | `gpt-5.1` | Judge model (`PB_JUDGE_REASONING_EFFORT=none` for reasoning models) |
 | `PB_ACT_ADV_MODE` | `abs_gain` | `abs_gain` or `grpo` |
 | `PB_ACT_GAIN_SCALE` / `PB_ACT_INVALID_PENALTY` | `3.0` / `-0.3` | `abs_gain` positive scale and invalid-submit penalty |
-| `PB_TURNS` / `PB_MAX_STEPS` / `PB_BUDGET` | `8` / `60` / `32768` | Attempts per stream, max bash calls per attempt, context token budget |
+| `PB_TURNS` / `PB_MAX_STEPS` / `PB_BUDGET` | `8` / `60` / `32768` | Attempts per stream, max bash calls per attempt (`0` = unlimited, budget/submit only), context token budget |
+| `PB_REASONING_EFFORT` | *(empty = model default)* | Optional `reasoning_effort` passed to chat templates that support it (e.g., `medium` / `low` / `xhigh` for Qwen3.8) |
+| `PB_DISABLE_RERUNFAILURES` | `1` | Disables `pytest-rerunfailures` `--reruns` during evaluation (`1` avoids `pytest-rerunfailures>=16.7` JUnit `<rerun>` mis-scoring in `programbench==1.2.4` and speeds up eval ~3×; JUnit entries are also deduplicated by test name) |
 | `PB_CONTAINER_CPUS` / `PB_EVAL_CPUS` | `8` / `8` | CPU limit per ACT / Evaluator container (lower if CPU cores < 128) |
 | `CODEBASE_NGPU` / `CODEBASE_TP` | `8` / `2` | GPU count and Megatron tensor parallel size |
 | `CODEBASE_ROLLOUT_BATCH_SIZE` / `CODEBASE_N_SAMPLES` | `2` / `8` | Prompts per rollout × sibling streams per prompt (16 concurrent streams) |
-| `PROGRAMBENCH_DOCKER_EXECUTABLE` | auto (`docker`) | Container CLI binary |
+| `PROGRAMBENCH_DOCKER_EXECUTABLE` | auto (`docker` / `pbdocker`) | Container CLI binary (point to `examples/programbench/pbdocker` on Babel HPC) |
+| `PBDOCKER_ROOT` | `/scratch/$USER/pbdocker` | Cache/overlay root directory used by `pbdocker` |
 | `PB_WORK_TMPDIR` | `$TMPDIR` / OS default | Scratch directory for transient per-turn `submission.tar.gz` archives |
