@@ -70,6 +70,7 @@ def episode_config(meta: dict[str, Any]) -> SimpleNamespace:
         use_tools=_env_flag("PB_USE_TOOLS", True),
         act_thinking=_env_flag("PB_ACT_THINKING", True),
         write_thinking=_env_flag("PB_WRITE_THINKING", True),
+        reasoning_effort=_env("PB_REASONING_EFFORT", ""),
         write_max_tokens=int(_env("PB_WRITE_MAX_TOKENS", "8192")),
         task_reward=_env("PB_TASK_REWARD", "gain"),  # "gain" (default) or "level"
         implicit_submit=_env_flag("PB_IMPLICIT_SUBMIT", False),
@@ -117,16 +118,28 @@ class _MilesBackend:
     def reset(self) -> None:
         self.calls, self.last_ids = [], []
 
-    def encode_chat(self, messages: list[dict[str, str]], tools: list | None, thinking: bool) -> list[int]:
+    def encode_chat(
+        self,
+        messages: list[dict[str, str]],
+        tools: list | None,
+        thinking: bool,
+        reasoning_effort: str = "",
+    ) -> list[int]:
         kw: dict[str, Any] = {"tokenize": False, "add_generation_prompt": True, "enable_thinking": thinking}
         if tools:
             kw["tools"] = tools
+        if reasoning_effort:
+            kw["reasoning_effort"] = reasoning_effort
         try:
             text = self.tok.apply_chat_template(messages, **kw)
         except TypeError:
-            kw.pop("enable_thinking", None)
-            kw.pop("tools", None)
-            text = self.tok.apply_chat_template(messages, **kw)
+            kw.pop("reasoning_effort", None)
+            try:
+                text = self.tok.apply_chat_template(messages, **kw)
+            except TypeError:
+                kw.pop("enable_thinking", None)
+                kw.pop("tools", None)
+                text = self.tok.apply_chat_template(messages, **kw)
         return self.encode(text)
 
     def encode(self, text: str) -> list[int]:
@@ -157,19 +170,28 @@ class _MilesBackend:
 
 
 class _ActTokenCtx:
-    """Append-only token buffer matching Qwen3.5 ChatML rendering for TITO ACT training."""
+    """Append-only token buffer matching Qwen3.5/3.8 ChatML rendering for TITO ACT training."""
 
-    def __init__(self, be: _MilesBackend, prompt_ids: list[int], *, thinking: bool = True):
+    def __init__(self, be: _MilesBackend, prompt_ids: list[int], *, thinking: bool = True, use_tools: bool = False):
         self.be = be
         self.ids: list[int] = list(prompt_ids)
         self.prompt_len = len(prompt_ids)
         self.thinking = thinking
+        self.use_tools = use_tools
 
     def add_model(self, resp_ids: list[int]) -> None:
         ids = [int(t) for t in resp_ids]
         if not ids or ids[-1] != self.be.im_end:
             ids.append(self.be.im_end)
         self.ids.extend(ids)
+
+    def add_tool_response(self, obs: str) -> None:
+        suffix = "<|im_start|>assistant\n<think>\n" if self.thinking else "<|im_start|>assistant\n"
+        if self.use_tools:
+            text = f"\n<|im_start|>user\n<tool_response>\n{obs}\n</tool_response><|im_end|>\n{suffix}"
+        else:
+            text = f"\n<|im_start|>user\n{obs}<|im_end|>\n{suffix}"
+        self.ids.extend(self.be.encode(text))
 
     def add_user(self, content: str) -> None:
         suffix = "<|im_start|>assistant\n<think>\n" if self.thinking else "<|im_start|>assistant\n"
@@ -256,15 +278,21 @@ async def _run_act_episode(
         {"role": "user", "content": initial_user_prompt},
     ]
     tools = PBE.BASH_TOOL_SCHEMA if cfg.use_tools else None
-    prompt_ids = be.encode_chat(messages, tools=tools, thinking=cfg.act_thinking)
-    ctx = _ActTokenCtx(be, prompt_ids, thinking=cfg.act_thinking)
+    effort = getattr(cfg, "reasoning_effort", "")
+    prompt_ids = (
+        be.encode_chat(messages, tools=tools, thinking=cfg.act_thinking, reasoning_effort=effort)
+        if effort
+        else be.encode_chat(messages, tools=tools, thinking=cfg.act_thinking)
+    )
+    ctx = _ActTokenCtx(be, prompt_ids, thinking=cfg.act_thinking, use_tools=cfg.use_tools)
 
     writer_log: list[str] = [f"[user]\n{initial_user_prompt}"]
     explicit_submit = False
     end_reason = "step_limit"
     n_calls = 0
+    hard_cap = cfg.max_steps if cfg.max_steps > 0 else 100000
 
-    for step_idx in range(cfg.max_steps):
+    for step_idx in range(hard_cap):
         remaining = cfg.budget - len(ctx.ids)
         if remaining < cfg.min_gen:
             end_reason = "budget"
@@ -295,18 +323,19 @@ async def _run_act_episode(
         n_calls += 1
         assert parsed.command is not None
         res = await asyncio.to_thread(ws.exec_bash, parsed.command, timeout=cfg.cmd_timeout)
+        steps_rem = (cfg.max_steps - step_idx - 1) if cfg.max_steps > 0 else None
         obs = PBE.format_observation(
             output=res["output"],
             returncode=res["returncode"],
             exception_info=res["exception_info"],
             max_chars=cfg.obs_max_chars,
-            steps_remaining=cfg.max_steps - step_idx - 1,
+            steps_remaining=steps_rem,
         )
         writer_log.append(f"[user]\n{obs}")
         if cfg.budget - len(ctx.ids) < cfg.min_gen:
             end_reason = "budget"
             break
-        ctx.add_user(obs)
+        ctx.add_tool_response(obs)
 
     return {
         "explicit_submit": explicit_submit,
@@ -332,7 +361,12 @@ async def _run_write_step(
         eval_summary=eval_summary,
         allow_unconfigured=cfg.allow_unconfigured_prompts,
     )
-    prompt_ids = be.encode_chat(msgs, tools=None, thinking=cfg.write_thinking)
+    effort = getattr(cfg, "reasoning_effort", "")
+    prompt_ids = (
+        be.encode_chat(msgs, tools=None, thinking=cfg.write_thinking, reasoning_effort=effort)
+        if effort
+        else be.encode_chat(msgs, tools=None, thinking=cfg.write_thinking)
+    )
     raw_text, resp_ids, _lps, finish = await be.generate(prompt_ids, max_new=cfg.write_max_tokens)
     clean = _strip_special(raw_text)
     if cfg.write_thinking:

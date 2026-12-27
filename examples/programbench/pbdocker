@@ -1,0 +1,509 @@
+#!/usr/bin/env python3
+"""Apptainer-backed Docker CLI shim (`pbdocker`) for ProgramBench / ProgramLab on HPC (Babel).
+
+Implements the exact subset of Docker CLI commands used by `examples/programbench/pb_env.py`,
+`programbench.container.ContainerEnvironment`, and `programbench.eval.eval.Evaluator`:
+  - pull <image>
+  - run -d [--init] [--rm] [--name NAME] [-w DIR] [--cpus N] [--network MODE] [-e K=V]... <image> [cmd...]
+  - exec [-i] [-t] [-w DIR] [-e K=V]... <container> <cmd...>
+  - cp <src> <dst>   (both container:path -> local and local -> container:path)
+  - commit <container> <image_ref>
+  - stop <container>
+  - rm [-f] <container...>
+  - rmi [-f] <image_ref...>
+  - info
+"""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import uuid
+from pathlib import Path
+
+_DEFAULT_USER = os.environ.get("USER") or "user"
+ROOT = Path(os.environ.get("PBDOCKER_ROOT", f"/scratch/{_DEFAULT_USER}/pbdocker"))
+SIF_DIR = ROOT / "sifs"
+LOCK_DIR = ROOT / "locks"
+CONTAINER_DIR = ROOT / "containers"
+COMMIT_DIR = ROOT / "commits"
+APPTAINER = os.environ.get("PBDOCKER_APPTAINER", shutil.which("apptainer") or "apptainer")
+
+
+def _safe(name: str) -> str:
+    return re.sub(r"[^a-zA-Z0-9._-]+", "_", name).strip("_")[:180]
+
+
+def _ensure_dirs() -> None:
+    for d in (SIF_DIR, LOCK_DIR, CONTAINER_DIR, COMMIT_DIR):
+        d.mkdir(parents=True, exist_ok=True)
+
+
+def _clean_host_env() -> dict[str, str]:
+    env = dict(os.environ)
+    for k in (
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "CURL_CA_BUNDLE",
+        "REQUESTS_CA_BUNDLE",
+        "NODE_EXTRA_CA_CERTS",
+        "GIT_SSL_CAINFO",
+        "PIP_CERT",
+        "XDG_RUNTIME_DIR",
+        "DBUS_SESSION_BUS_ADDRESS",
+    ):
+        env.pop(k, None)
+    env["APPTAINER_TMPDIR"] = env.get("PBDOCKER_APPTAINER_TMPDIR") or str(ROOT / "apptainer_tmp")
+    env["APPTAINER_CACHEDIR"] = env.get("PBDOCKER_APPTAINER_CACHEDIR") or str(ROOT / "apptainer_cache")
+    Path(env["APPTAINER_TMPDIR"]).mkdir(parents=True, exist_ok=True)
+    Path(env["APPTAINER_CACHEDIR"]).mkdir(parents=True, exist_ok=True)
+    return env
+
+
+def resolve_image(image_ref: str) -> tuple[Path, Path | None]:
+    """Return (sif_path, optional_commit_upper_dir). Pulls and caches SIF if needed."""
+    _ensure_dirs()
+    cdir = COMMIT_DIR / _safe(image_ref)
+    if (cdir / "meta.json").is_file():
+        meta = json.loads((cdir / "meta.json").read_text())
+        return Path(meta["sif"]), cdir / "upper"
+
+    sif = SIF_DIR / f"{_safe(image_ref)}.sif"
+    if sif.is_file() and sif.stat().st_size > 0:
+        return sif, None
+
+    lock_path = LOCK_DIR / f"{_safe(image_ref)}.lock"
+    with lock_path.open("w") as lf:
+        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+        if sif.is_file() and sif.stat().st_size > 0:
+            return sif, None
+        tmp_sif = SIF_DIR / f"{_safe(image_ref)}.{os.getpid()}.tmp.sif"
+        tmp_sif.unlink(missing_ok=True)
+        uri = image_ref if "://" in image_ref else f"docker://{image_ref}"
+        res = subprocess.run(
+            [APPTAINER, "pull", "--force", str(tmp_sif), uri],
+            env=_clean_host_env(),
+            capture_output=True,
+            text=True,
+            timeout=1800,
+        )
+        if res.returncode != 0:
+            tmp_sif.unlink(missing_ok=True)
+            sys.stderr.write(res.stderr or res.stdout or f"apptainer pull failed for {uri}\n")
+            sys.exit(res.returncode or 1)
+        os.replace(tmp_sif, sif)
+        return sif, None
+
+
+def _load_container(cid: str) -> dict:
+    meta_path = CONTAINER_DIR / _safe(cid) / "meta.json"
+    if not meta_path.is_file():
+        sys.stderr.write(f"No such container: {cid}\n")
+        sys.exit(1)
+    return json.loads(meta_path.read_text())
+
+
+def cmd_info() -> int:
+    _ensure_dirs()
+    res = subprocess.run([APPTAINER, "--version"], capture_output=True, text=True)
+    sys.stdout.write(res.stdout)
+    return res.returncode
+
+
+def cmd_pull(args: list[str]) -> int:
+    imgs = [a for a in args if not a.startswith("-")]
+    if not imgs:
+        sys.stderr.write("pbdocker pull requires an image ref\n")
+        return 1
+    sif, _ = resolve_image(imgs[-1])
+    print(f"Pulled {imgs[-1]} -> {sif}")
+    return 0
+
+
+def cmd_run(args: list[str]) -> int:
+    _ensure_dirs()
+    name = ""
+    cwd = ""
+    network = ""
+    cpus = ""
+    envs: list[str] = []
+    i = 0
+    image = ""
+    while i < len(args):
+        a = args[i]
+        if a in ("-d", "--detach", "--rm", "--init", "-i", "-t", "-it", "--privileged"):
+            i += 1
+        elif a == "--name":
+            name = args[i + 1]
+            i += 2
+        elif a.startswith("--name="):
+            name = a.split("=", 1)[1]
+            i += 1
+        elif a in ("-w", "--workdir"):
+            cwd = args[i + 1]
+            i += 2
+        elif a.startswith("--workdir="):
+            cwd = a.split("=", 1)[1]
+            i += 1
+        elif a == "--network":
+            network = args[i + 1]
+            i += 2
+        elif a.startswith("--network="):
+            network = a.split("=", 1)[1]
+            i += 1
+        elif a in ("-e", "--env"):
+            envs.append(args[i + 1])
+            i += 2
+        elif a.startswith("--env="):
+            envs.append(a.split("=", 1)[1])
+            i += 1
+        elif a == "--cpus":
+            cpus = args[i + 1]
+            i += 2
+        elif a.startswith("--cpus="):
+            cpus = a.split("=", 1)[1]
+            i += 1
+        elif a in ("--memory", "--memory-swap", "--user", "-u", "-v", "--volume", "--mount", "--entrypoint", "--shm-size", "--pids-limit"):
+            i += 2
+        elif a.startswith(("--memory=", "--memory-swap=", "--user=", "--volume=", "--mount=", "--entrypoint=", "--shm-size=", "--pids-limit=")):
+            i += 1
+        elif a.startswith("-"):
+            i += 1
+        else:
+            image = a
+            break
+
+    if not image:
+        sys.stderr.write("pbdocker run: missing image\n")
+        return 1
+
+    sif, commit_upper = resolve_image(image)
+    cid = _safe(name) if name else f"pb-{uuid.uuid4().hex[:12]}"
+    cdir = CONTAINER_DIR / cid
+    if cdir.exists():
+        shutil.rmtree(cdir, ignore_errors=True)
+    ovl = cdir / "overlay"
+    (ovl / "upper").mkdir(parents=True, exist_ok=True)
+    (ovl / "work").mkdir(parents=True, exist_ok=True)
+    if commit_upper is not None and commit_upper.is_dir():
+        res = subprocess.run(["cp", "-a", f"{commit_upper}/.", str(ovl / "upper")], capture_output=True, text=True)
+        if res.returncode != 0:
+            sys.stderr.write(f"pbdocker run: failed copying committed overlay: {res.stderr}\n")
+            return 1
+
+    empty_scratch = cdir / "empty_scratch"
+    empty_scratch.mkdir(parents=True, exist_ok=True)
+    tmp_dir = cdir / "tmp"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    resolv_file = cdir / "resolv.conf"
+    if network == "none":
+        resolv_file.write_text("nameserver 0.0.0.0\n")
+    else:
+        try:
+            resolv_file.write_text(Path("/etc/resolv.conf").read_text())
+        except Exception:
+            resolv_file.write_text("nameserver 0.0.0.0\n")
+
+    if cpus:
+        try:
+            n_cpu = max(1, int(float(cpus)))
+            existing_keys = {kv.split("=", 1)[0] for kv in envs}
+            for k, v in (
+                ("PYTEST_XDIST_AUTO_NUM_WORKERS", str(n_cpu)),
+                ("GOMAXPROCS", str(n_cpu)),
+                ("CARGO_BUILD_JOBS", str(n_cpu)),
+                ("OMP_NUM_THREADS", str(n_cpu)),
+                ("PIP_NO_INDEX", "1"),
+            ):
+                if k not in existing_keys:
+                    envs.append(f"{k}={v}")
+        except ValueError:
+            pass
+    else:
+        if not any(kv.startswith("PIP_NO_INDEX=") for kv in envs):
+            envs.append("PIP_NO_INDEX=1")
+
+    start_cmd = [
+        APPTAINER,
+        "instance",
+        "start",
+        "--cleanenv",
+        "--containall",
+        "--no-home",
+        "--overlay",
+        str(ovl),
+        "--bind",
+        f"{empty_scratch}:/scratch",
+        "--bind",
+        f"{tmp_dir}:/tmp",
+        "--bind",
+        f"{resolv_file}:/etc/resolv.conf",
+    ]
+    if network == "none":
+        start_cmd.extend(["--net", "--network=none"])
+    for kv in envs:
+        start_cmd.extend(["--env", kv])
+    start_cmd.extend([str(sif), cid])
+
+    res = subprocess.run(start_cmd, env=_clean_host_env(), capture_output=True, text=True, timeout=300)
+    if res.returncode != 0:
+        shutil.rmtree(cdir, ignore_errors=True)
+        sys.stderr.write(res.stderr or res.stdout or "apptainer instance start failed\n")
+        return res.returncode or 1
+
+    meta = {
+        "cid": cid,
+        "image": image,
+        "sif": str(sif),
+        "overlay": str(ovl),
+        "cwd": cwd,
+        "env": envs,
+        "network": network,
+    }
+    (cdir / "meta.json").write_text(json.dumps(meta))
+    print(cid)
+    return 0
+
+
+def cmd_exec(args: list[str]) -> int:
+    cwd = ""
+    envs: list[str] = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in ("-i", "-t", "-it", "-d", "--interactive", "--tty"):
+            i += 1
+        elif a in ("-w", "--workdir"):
+            cwd = args[i + 1]
+            i += 2
+        elif a.startswith("--workdir="):
+            cwd = a.split("=", 1)[1]
+            i += 1
+        elif a in ("-e", "--env"):
+            envs.append(args[i + 1])
+            i += 2
+        elif a.startswith("--env="):
+            envs.append(a.split("=", 1)[1])
+            i += 1
+        elif a in ("-u", "--user"):
+            i += 2
+        elif a.startswith("-"):
+            i += 1
+        else:
+            break
+
+    if i >= len(args):
+        sys.stderr.write("pbdocker exec: missing container and command\n")
+        return 1
+    cid = args[i]
+    inner_cmd = args[i + 1 :]
+    if not inner_cmd:
+        sys.stderr.write("pbdocker exec: missing command\n")
+        return 1
+
+    meta = _load_container(cid)
+    eff_cwd = cwd or meta.get("cwd") or ""
+    exec_cmd = [APPTAINER, "exec", "--cleanenv"]
+    if eff_cwd:
+        exec_cmd.extend(["--pwd", eff_cwd])
+    for kv in list(meta.get("env") or []) + envs:
+        exec_cmd.extend(["--env", kv])
+    exec_cmd.append(f"instance://{meta['cid']}")
+    exec_cmd.extend(inner_cmd)
+
+    os.execvpe(APPTAINER, exec_cmd, _clean_host_env())
+    return 0
+
+
+def cmd_cp(args: list[str]) -> int:
+    pos = [a for a in args if not a.startswith("-")]
+    if len(pos) != 2:
+        sys.stderr.write(f"pbdocker cp: expected 2 args, got {pos}\n")
+        return 1
+    src, dst = pos
+    env = _clean_host_env()
+
+    if ":" in src and not Path(src).exists():
+        cid, cpath = src.split(":", 1)
+        meta = _load_container(cid)
+        local = Path(dst)
+        # Check if cpath is a directory or file inside the container
+        chk = subprocess.run(
+            [APPTAINER, "exec", "--cleanenv", f"instance://{meta['cid']}", "bash", "-c", f"test -d {json.dumps(cpath)}"],
+            env=env,
+            capture_output=True,
+        )
+        if chk.returncode == 0:
+            local.mkdir(parents=True, exist_ok=True)
+            p1 = subprocess.Popen(
+                [APPTAINER, "exec", "--cleanenv", f"instance://{meta['cid']}", "tar", "-C", cpath, "-cf", "-", "."],
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            p2 = subprocess.run(["tar", "-C", str(local), "-xf", "-"], stdin=p1.stdout, capture_output=True)
+            assert p1.stdout is not None
+            p1.stdout.close()
+            _, err1 = p1.communicate()
+            if p1.returncode != 0 or p2.returncode != 0:
+                sys.stderr.write((err1 or b"").decode(errors="replace") + (p2.stderr or b"").decode(errors="replace"))
+                return 1
+            return 0
+        else:
+            out_path = (local / Path(cpath).name) if local.is_dir() else local
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            with out_path.open("wb") as fh:
+                res = subprocess.run(
+                    [APPTAINER, "exec", "--cleanenv", f"instance://{meta['cid']}", "cat", cpath],
+                    env=env,
+                    stdout=fh,
+                    stderr=subprocess.PIPE,
+                )
+            if res.returncode != 0:
+                out_path.unlink(missing_ok=True)
+                sys.stderr.write((res.stderr or b"").decode(errors="replace"))
+                return res.returncode or 1
+            return 0
+
+    elif ":" in dst:
+        cid, cpath = dst.split(":", 1)
+        meta = _load_container(cid)
+        local = Path(src)
+        if not local.exists():
+            sys.stderr.write(f"pbdocker cp: local path not found: {local}\n")
+            return 1
+        if local.is_dir():
+            subprocess.run(
+                [APPTAINER, "exec", "--cleanenv", f"instance://{meta['cid']}", "mkdir", "-p", cpath],
+                env=env,
+                check=False,
+            )
+            p1 = subprocess.Popen(["tar", "-C", str(local), "-cf", "-", "."], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            p2 = subprocess.run(
+                [APPTAINER, "exec", "--cleanenv", f"instance://{meta['cid']}", "tar", "-C", cpath, "-xf", "-"],
+                env=env,
+                stdin=p1.stdout,
+                capture_output=True,
+            )
+            assert p1.stdout is not None
+            p1.stdout.close()
+            _, err1 = p1.communicate()
+            if p1.returncode != 0 or p2.returncode != 0:
+                sys.stderr.write((err1 or b"").decode(errors="replace") + (p2.stderr or b"").decode(errors="replace"))
+                return 1
+            return 0
+        else:
+            # Check if cpath is an existing dir in container
+            chk = subprocess.run(
+                [APPTAINER, "exec", "--cleanenv", f"instance://{meta['cid']}", "bash", "-c", f"test -d {json.dumps(cpath)}"],
+                env=env,
+                capture_output=True,
+            )
+            target = f"{cpath.rstrip('/')}/{local.name}" if chk.returncode == 0 else cpath
+            parent = str(Path(target).parent)
+            with local.open("rb") as fh:
+                res = subprocess.run(
+                    [
+                        APPTAINER,
+                        "exec",
+                        "--cleanenv",
+                        f"instance://{meta['cid']}",
+                        "bash",
+                        "-c",
+                        f"mkdir -p {json.dumps(parent)} && cat > {json.dumps(target)}",
+                    ],
+                    env=env,
+                    stdin=fh,
+                    capture_output=True,
+                )
+            if res.returncode != 0:
+                sys.stderr.write((res.stderr or b"").decode(errors="replace"))
+                return res.returncode or 1
+            return 0
+
+    sys.stderr.write(f"pbdocker cp: neither src nor dst specifies a container: {src} -> {dst}\n")
+    return 1
+
+
+def cmd_commit(args: list[str]) -> int:
+    pos = [a for a in args if not a.startswith("-")]
+    if len(pos) < 2:
+        sys.stderr.write(f"pbdocker commit: expected <container> <image_ref>, got {pos}\n")
+        return 1
+    cid, image_ref = pos[0], pos[1]
+    meta = _load_container(cid)
+    cdir = COMMIT_DIR / _safe(image_ref)
+    if cdir.exists():
+        shutil.rmtree(cdir, ignore_errors=True)
+    (cdir / "upper").mkdir(parents=True, exist_ok=True)
+    src_upper = Path(meta["overlay"]) / "upper"
+    if src_upper.is_dir():
+        res = subprocess.run(["cp", "-a", f"{src_upper}/.", str(cdir / "upper")], capture_output=True, text=True)
+        if res.returncode != 0:
+            sys.stderr.write(f"pbdocker commit failed: {res.stderr}\n")
+            return 1
+    (cdir / "meta.json").write_text(json.dumps({"sif": meta["sif"], "image_ref": image_ref}))
+    print(image_ref)
+    return 0
+
+
+def cmd_stop(args: list[str]) -> int:
+    env = _clean_host_env()
+    for a in args:
+        if a.startswith("-"):
+            continue
+        subprocess.run([APPTAINER, "instance", "stop", "-F", _safe(a)], env=env, capture_output=True, timeout=30)
+    return 0
+
+
+def cmd_rm(args: list[str]) -> int:
+    env = _clean_host_env()
+    for a in args:
+        if a.startswith("-"):
+            continue
+        cid = _safe(a)
+        subprocess.run([APPTAINER, "instance", "stop", "-F", cid], env=env, capture_output=True, timeout=30)
+        shutil.rmtree(CONTAINER_DIR / cid, ignore_errors=True)
+    return 0
+
+
+def cmd_rmi(args: list[str]) -> int:
+    for a in args:
+        if a.startswith("-"):
+            continue
+        cdir = COMMIT_DIR / _safe(a)
+        if cdir.exists():
+            shutil.rmtree(cdir, ignore_errors=True)
+    return 0
+
+
+def main() -> int:
+    if len(sys.argv) < 2:
+        sys.stderr.write("Usage: pbdocker <run|exec|cp|commit|stop|rm|rmi|pull|info> ...\n")
+        return 1
+    sub, rest = sys.argv[1], sys.argv[2:]
+    handlers = {
+        "info": lambda _: cmd_info(),
+        "pull": cmd_pull,
+        "run": cmd_run,
+        "exec": cmd_exec,
+        "cp": cmd_cp,
+        "commit": cmd_commit,
+        "stop": cmd_stop,
+        "rm": cmd_rm,
+        "rmi": cmd_rmi,
+    }
+    fn = handlers.get(sub)
+    if fn is None:
+        sys.stderr.write(f"pbdocker: unsupported subcommand {sub!r}\n")
+        return 1
+    return fn(rest)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -113,6 +113,22 @@ def test_parse_bash_action_tool_call_and_fenced():
     a = PBE.parse_bash_action('<tool_call>{"name": "bash", "arguments": {"command": "ls -la"}}</tool_call>')
     assert a.error is None and a.command == "ls -la" and not a.is_submit
 
+    # Qwen3.5 / Qwen3.8 native XML tool_call format
+    ax = PBE.parse_bash_action(
+        "<tool_call>\n<function=bash>\n<parameter=command>\nls -la /workspace\n</parameter>\n</function>\n</tool_call>"
+    )
+    assert ax.error is None and ax.command == "ls -la /workspace" and not ax.is_submit
+
+    ax_sub = PBE.parse_bash_action(
+        "<tool_call>\n<function=bash>\n<parameter=command>\necho COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\n</parameter>\n</function>\n</tool_call>"
+    )
+    assert ax_sub.error is None and ax_sub.is_submit
+
+    ax_bad = PBE.parse_bash_action(
+        "<tool_call>\n<function=python>\n<parameter=code>\nprint(1)\n</parameter>\n</function>\n</tool_call>"
+    )
+    assert ax_bad.error is not None and "Unknown tool" in ax_bad.error
+
     b = PBE.parse_bash_action('Let me submit.\n```bash\necho COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\n```')
     assert b.error is None and b.is_submit
 

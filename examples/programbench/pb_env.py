@@ -53,6 +53,8 @@ BASH_TOOL_SCHEMA: list[dict[str, Any]] = [
 ]
 
 _TOOL_CALL_RE = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.S)
+_XML_FUNC_RE = re.compile(r"<function=([^\s>]+)>\s*(.*?)\s*</function>", re.S)
+_XML_PARAM_RE = re.compile(r"<parameter=([^\s>]+)>(.*?)</parameter>", re.S)
 _FENCED_BASH_RE = re.compile(r"```(?:bash|sh)\s*\n(.*?)```", re.S)
 _SUBMIT_CMD_RE = re.compile(r"^\s*echo\s+['\"]?COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT['\"]?\s*$")
 
@@ -169,6 +171,20 @@ def parse_bash_action(text: str) -> ParsedAction:
                 error=f"Found {len(tool_matches)} tool calls; emit exactly one bash tool call per turn."
             )
         body = tool_matches[0].strip()
+        # Support both Qwen3.5/3.8 native XML tool_call (<function=bash><parameter=command>...)
+        # and standard JSON tool_call ({"name": "bash", "arguments": {"command": ...}}).
+        xml_m = _XML_FUNC_RE.search(body)
+        if xml_m is not None:
+            name = xml_m.group(1).strip()
+            if name != "bash":
+                return ParsedAction(error=f"Unknown tool {name!r}; only 'bash' is available.")
+            params = {m.group(1).strip(): m.group(2) for m in _XML_PARAM_RE.finditer(xml_m.group(2))}
+            if "command" not in params:
+                return ParsedAction(error="bash tool call requires string argument 'command'.")
+            cmd = params["command"].strip()
+            if not cmd:
+                return ParsedAction(error="bash command must be non-empty.")
+            return ParsedAction(command=cmd, is_submit=bool(_SUBMIT_CMD_RE.match(cmd)))
         try:
             obj = json.loads(body)
         except json.JSONDecodeError as exc:
@@ -303,7 +319,7 @@ class ProgramBenchWorkspace:
         t_lim = int(timeout or self.cmd_timeout)
         cmd = [self.executable, "exec", "-w", "/workspace", self.container_id, "bash", "-lc", command]
         try:
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=t_lim)
+            res = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=t_lim)
             return {
                 "output": (res.stdout or "") + (res.stderr or ""),
                 "returncode": int(res.returncode),
@@ -360,7 +376,7 @@ class ProgramBenchWorkspace:
             "--exclude=executable",
         ]
         with Path(tar_path).open("rb") as fh:
-            res = subprocess.run(cmd, stdin=fh, capture_output=True, text=True, timeout=300)
+            res = subprocess.run(cmd, stdin=fh, capture_output=True, text=True, errors="replace", timeout=300)
         if res.returncode != 0:
             raise RuntimeError(f"Failed to restore carried workspace from {tar_path}: {res.stderr.strip()}")
 
@@ -446,9 +462,9 @@ def evaluate_submission(
         import programbench.constants as pb_const
         import programbench.eval.eval as pb_eval
         import programbench.utils.blob_store as pb_blob_store
+        from programbench.utils import load_data as pb_load_data
         from programbench.utils.load_data import (
             get_active_branches,
-            get_expected_tests,
             get_ignored_branches,
             get_ignored_tests,
             load_all_instances,
@@ -472,11 +488,23 @@ def evaluate_submission(
         tests_by_branch = {b: branches_data[b]["tests"] for b in active_branches if b in branches_data}
         ignored = get_ignored_tests(inst)
         ignored_branches = get_ignored_branches(inst)
-        expected = get_expected_tests(inst)
+        get_expected_fn = getattr(pb_load_data, "get_expected_tests", None)
+        expected = get_expected_fn(inst) if callable(get_expected_fn) else None
         blob_dir = pb_blob_store.get_blob_dir(task.instance_id)
 
     eval_image_name, eval_image_tag = task.evaluator_image_and_tag
-    evaluator = pb_eval.Evaluator(
+    disable_reruns = os.environ.get("PB_DISABLE_RERUNFAILURES", "1").strip().lower() not in {"0", "false", "no", "off"}
+
+    class _SafeEvaluator(pb_eval.Evaluator):
+        def _compile_executable(self, env, log_buf):
+            super()._compile_executable(env, log_buf)
+            if disable_reruns:
+                # Guard against pytest-rerunfailures>=16.7 emitting <rerun> testcase entries
+                # that programbench==1.2.4's JUnit parser misclassifies as passed (inflating
+                # failing tests to 2/3 pass rate and tripling runtime).
+                self._has_rerunfailures = False
+
+    evaluator = _SafeEvaluator(
         image_name=eval_image_name,
         solution_branch="submission",
         submission_archive=Path(submission_tar),
@@ -493,10 +521,16 @@ def evaluate_submission(
         branch_retries=max(0, int(branch_retries)),
     )
     raw_res = evaluator.run()
-    filtered = raw_res.only_expected(expected).without_ignored(ignored)
-    compile_ok = raw_res.error_code is None and (raw_res.executable_hash is not None or len(filtered) > 0)
-    total = len(filtered) if len(filtered) > 0 else task.active_tests
-    passed = filtered.n_resolved if compile_ok else 0
+    if expected is not None and hasattr(raw_res, "only_expected"):
+        filtered = raw_res.only_expected(expected).without_ignored(ignored)
+    else:
+        filtered = raw_res.without_ignored(ignored)
+    # Deduplicate by full_name (keeping the final attempt per test) in case any JUnit XML
+    # contains multiple entries for the same test (e.g. rerunfailures plugin).
+    deduped = list({t.full_name: t for t in filtered}.values())
+    compile_ok = raw_res.error_code is None and (raw_res.executable_hash is not None or len(deduped) > 0)
+    total = len(deduped) if len(deduped) > 0 else task.active_tests
+    passed = sum(1 for t in deduped if t.is_resolved) if compile_ok else 0
     score = (passed / total) if (compile_ok and total > 0) else 0.0
     return EvalOutcome(
         compile_ok=compile_ok,
