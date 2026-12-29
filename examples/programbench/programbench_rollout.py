@@ -59,7 +59,7 @@ def episode_config(meta: dict[str, Any]) -> SimpleNamespace:
         turns=int(_env("PB_TURNS", "") or meta.get("turns") or 8),
         budget=int(_env("PB_BUDGET", "32768")),
         min_gen=int(_env("PB_MIN_GEN", "256")),
-        max_steps=int(_env("PB_MAX_STEPS", "60")),
+        max_steps=int(_env("PB_MAX_STEPS", "0")),
         cmd_timeout=int(_env("PB_CMD_TIMEOUT", "180")),
         container_cpus=int(_env("PB_CONTAINER_CPUS", "8")),
         eval_cpus=int(_env("PB_EVAL_CPUS", "8")),

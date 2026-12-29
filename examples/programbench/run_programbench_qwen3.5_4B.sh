@@ -238,7 +238,7 @@ RUNTIME_ENV_JSON="{
     \"PB_TURNS\": \"${PB_TURNS:-8}\",
     \"PB_BUDGET\": \"${PB_BUDGET:-32768}\",
     \"PB_MIN_GEN\": \"${PB_MIN_GEN:-256}\",
-    \"PB_MAX_STEPS\": \"${PB_MAX_STEPS:-60}\",
+    \"PB_MAX_STEPS\": \"${PB_MAX_STEPS:-0}\",
     \"PB_CMD_TIMEOUT\": \"${PB_CMD_TIMEOUT:-180}\",
     \"PB_CONTAINER_CPUS\": \"${PB_CONTAINER_CPUS:-8}\",
     \"PB_EVAL_CPUS\": \"${PB_EVAL_CPUS:-8}\",

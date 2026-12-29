@@ -144,7 +144,7 @@ Expected: `loaded tasks: >= 1261`.
 
 Both datasets are **already generated and checked into `examples/programbench/data/`**:
 
-- **Train set**: [`examples/programbench/data/train_streams.jsonl`](data/train_streams.jsonl) — **1,261 ProgramLab tasks** (`dataset="programlab"`, `turns=8`, zero repo overlap with ProgramBench).
+- **Train set**: [`examples/programbench/data/train_streams.jsonl`](data/train_streams.jsonl) — **1,093 ProgramLab easy + medium tasks** (205 `easy` + 888 `medium`, 168 `hard` excluded; `dataset="programlab"`, `turns=8`, zero repo overlap with ProgramBench).
 - **Test / Eval set**: [`examples/programbench/data/heldout_streams.jsonl`](data/heldout_streams.jsonl) — **fixed 50 ProgramBench tasks** (`dataset="programbench"`, `turns=8`, committed directly to git so every evaluation runs the exact same 50 tasks in deterministic order). Evaluated every **10 training steps** (`CODEBASE_EVAL_INTERVAL=10`, `CODEBASE_N_EVAL_SAMPLES=1` = all 50 fixed test tasks per eval, plus step-0 baseline with `CODEBASE_EVAL_BEFORE_TRAIN=1`).
 
 You do **not** need to regenerate these files unless you want a custom subset. If you do want to regenerate or filter them:
@@ -254,7 +254,7 @@ All four experiments run the **identical rollout loop** (WRITE still executes af
 | **3. Act Only without Exploration Reward** | `1` | `0` | Yes | No | No | No |
 | **4. Co-Train without Exploration Reward** | `0` (default) | `0` | Yes | No | Yes | No |
 
-*(`CODEBASE_TRAIN_ACT_ONLY=1` is accepted as an alias for `PB_TRAIN_ACT_ONLY=1`. All four commands train on `examples/programbench/data/train_streams.jsonl` (1,261 ProgramLab tasks) and evaluate every 10 steps on `examples/programbench/data/heldout_streams.jsonl` (50 ProgramBench tasks, 1 sample/task, including a step-0 baseline).)*
+*(`CODEBASE_TRAIN_ACT_ONLY=1` is accepted as an alias for `PB_TRAIN_ACT_ONLY=1`. All four commands train on `examples/programbench/data/train_streams.jsonl` (1,093 ProgramLab easy+medium tasks) and evaluate every 10 steps on `examples/programbench/data/heldout_streams.jsonl` (50 ProgramBench tasks, 1 sample/task, including a step-0 baseline).)*
 
 ### 3.1 Co-Train (Default: with Exploration Reward)
 
@@ -390,7 +390,7 @@ Each training prompt row is a stream of up to `PB_TURNS` (default `8`) attempts 
 |---|---|---|
 | `CODEBASE_HF_CKPT` | *(required)* | Local HuggingFace model directory |
 | `CODEBASE_TORCH_DIST` | *(required)* | Local Megatron `torch_dist` reference checkpoint directory |
-| `CODEBASE_PROMPT_DATA` | `examples/programbench/data/train_streams.jsonl` | Training stream JSONL (1,261 ProgramLab tasks) |
+| `CODEBASE_PROMPT_DATA` | `examples/programbench/data/train_streams.jsonl` | Training stream JSONL (1,093 ProgramLab easy+medium tasks; hard excluded) |
 | `CODEBASE_EVAL_PROMPT_DATA` | `examples/programbench/data/heldout_streams.jsonl` | Test/eval stream JSONL (50 ProgramBench tasks) |
 | `CODEBASE_EVAL_INTERVAL` / `CODEBASE_N_EVAL_SAMPLES` | `10` / `1` | Evaluate on 50 ProgramBench streams every 10 training steps (`CODEBASE_EVAL_BEFORE_TRAIN=1` runs step-0 baseline) |
 | `CODEBASE_SAVE_DIR` | `examples/programbench/runs/$RUN_ID/ckpt` | Megatron checkpoint output directory |
@@ -401,7 +401,7 @@ Each training prompt row is a stream of up to `PB_TURNS` (default `8`) attempts 
 | `PB_JUDGE_MODEL` | `gpt-5.1` | Judge model (`PB_JUDGE_REASONING_EFFORT=none` for reasoning models) |
 | `PB_ACT_ADV_MODE` | `abs_gain` | `abs_gain` or `grpo` |
 | `PB_ACT_GAIN_SCALE` / `PB_ACT_INVALID_PENALTY` | `3.0` / `-0.3` | `abs_gain` positive scale and invalid-submit penalty |
-| `PB_TURNS` / `PB_MAX_STEPS` / `PB_BUDGET` | `8` / `60` / `32768` | Attempts per stream, max bash calls per attempt (`0` = unlimited, budget/submit only), context token budget (set `65536` with `CODEBASE_CP=4 CODEBASE_MAX_TOK_PER_GPU=16384` for 64K ACT) |
+| `PB_TURNS` / `PB_MAX_STEPS` / `PB_BUDGET` | `8` / `0` / `32768` | Attempts per stream, max bash calls per attempt (`0` = unlimited, budget/submit only), context token budget (set `65536` with `CODEBASE_CP=4 CODEBASE_MAX_TOK_PER_GPU=16384` for 64K ACT) |
 | `PB_WRITE_MAX_TOKENS` | `8192` | Max tokens for WRITE memory update (e.g., `16384` for 16K WRITE) |
 | `PB_REASONING_EFFORT` | *(empty = model default)* | Optional `reasoning_effort` passed to chat templates that support it (e.g., `medium` / `low` / `xhigh` for Qwen3.8) |
 | `PB_DISABLE_RERUNFAILURES` | `1` | Disables `pytest-rerunfailures` `--reruns` during evaluation (`1` avoids `pytest-rerunfailures>=16.7` JUnit `<rerun>` mis-scoring in `programbench==1.2.4` and speeds up eval ~3×; JUnit entries are also deduplicated by test name) |
