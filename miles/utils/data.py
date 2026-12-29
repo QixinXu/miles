@@ -93,9 +93,12 @@ def filter_long_prompt(origin_samples: list[Sample], tokenizer, processor, max_l
     if processor:
         filtered_samples = []
         for sample in origin_samples:
-            from miles.utils.processing_utils import process_vision_info
+            if isinstance(sample.prompt, list):
+                from miles.utils.processing_utils import process_vision_info
 
-            multimodal_inputs = process_vision_info(sample.prompt, processor)
+                multimodal_inputs = process_vision_info(sample.prompt, processor)
+            else:
+                multimodal_inputs = None
             processor_output = call_processor(processor, sample.prompt, multimodal_inputs)
             input_ids = processor_output["input_ids"][0]
             if len(input_ids) <= max_length:
@@ -213,13 +216,16 @@ class Dataset:
             else:
                 output_prompt = prompt
 
-            if processor:
+            if processor and isinstance(prompt, list):
                 from miles.utils.processing_utils import process_vision_info
 
-                assert isinstance(
-                    prompt, list
-                ), f"prompt must be a list when processor is not None, got {type(prompt)} instead"
                 multimodal_inputs = process_vision_info(prompt, processor)
+            elif processor and isinstance(prompt, str):
+                multimodal_inputs = None
+            elif processor:
+                raise AssertionError(
+                    f"prompt must be a list or str when processor is not None, got {type(prompt)} instead"
+                )
             else:
                 multimodal_inputs = None
 

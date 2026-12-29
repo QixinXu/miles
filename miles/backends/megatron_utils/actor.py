@@ -432,6 +432,8 @@ class MegatronTrainRayActor(TrainRayActor):
             log_rollout_data(rollout_id, self.args, rollout_data)
 
             # Train
+            # Flush cached log_probs blocks back to CUDA driver before backward/Triton autotuning
+            clear_memory()
             self._dbg_alog("before train()")
             self._set_replay_stage("replay_backward")
             with timer("actor_train"):

@@ -76,7 +76,39 @@ export PB_WORK_TMPDIR="/scratch/$USER/pb_tmp"
 - **Rootless offline DNS blackhole**: binds a user-writable `resolv.conf` onto `/etc/resolv.conf` so `programbench`'s `block_build_internet_dns` works without root.
 - **Fast teardown & CPU capping**: uses `apptainer instance stop -F` (avoids 10s SIGTERM stalls per test branch), maps `--cpus N` to `PYTEST_XDIST_AUTO_NUM_WORKERS=N` / `CARGO_BUILD_JOBS=N` / `GOMAXPROCS=N`, unsets `XDG_RUNTIME_DIR`/`DBUS_SESSION_BUS_ADDRESS`, and sets `PIP_NO_INDEX=1`.
 
-> **Important (no Apptainer-in-Apptainer nesting):** `apptainer instance start` must run on the **host OS** of the compute node, not nested inside another `apptainer exec miles_dev.sif` container. For offline eval, run the Python driver in a host venv calling SGLang HTTP endpoints running inside `miles_dev.sif`. For RL training when Miles itself runs inside `miles_dev.sif`, run `pbdocker` on the host side behind a host-node proxy (or run Miles outside Apptainer if a native host env is available).
+> **Important (no Apptainer-in-Apptainer nesting):** `apptainer instance start` must run on the **host OS** of the compute node, not nested inside another `apptainer exec miles_dev.sif` container. For RL training when Miles runs inside `miles_dev.sif`, start the bundled host-side UNIX socket proxy (`pbdocker_proxy_server.py`) on the compute node host and point `PROGRAMBENCH_DOCKER_EXECUTABLE` inside the container to `pbdocker_proxy_client.py`:
+> ```bash
+> # On the compute node HOST (outside miles_dev.sif):
+> mkdir -p /scratch/$USER/pbdocker_proxy /scratch/$USER/pbdocker /scratch/$USER/pb_tmp /scratch/$USER/tmp
+> nohup python3 examples/programbench/pbdocker_proxy_server.py \
+>   --socket /scratch/$USER/pbdocker_proxy/pbdocker.sock \
+>   --pbdocker "$PWD/examples/programbench/pbdocker" \
+>   > /scratch/$USER/pbdocker_proxy/proxy.log 2>&1 < /dev/null &
+>
+> # Bind /scratch into miles_dev.sif and pass matching temp paths so `pbdocker cp` sees identical paths:
+> export PROGRAMBENCH_DOCKER_EXECUTABLE="$PWD/examples/programbench/pbdocker_proxy_client.py"
+> export PBDOCKER_PROXY_SOCK="/scratch/$USER/pbdocker_proxy/pbdocker.sock"
+> export PBDOCKER_ROOT="/scratch/$USER/pbdocker"
+> export PB_WORK_TMPDIR="/scratch/$USER/pb_tmp"
+> export TMPDIR="/scratch/$USER/tmp"
+> ```
+> Make sure host RHEL9 SSL env vars (`SSL_CERT_FILE SSL_CERT_DIR CURL_CA_BUNDLE REQUESTS_CA_BUNDLE`) are `unset` before invoking Apptainer / HuggingFace CLI, and pass `HF_TOKEN` when downloading from HuggingFace to avoid anonymous rate limits.
+
+### 1.2.1 Verified 64K ACT + 16K WRITE Recipe (8× 80 GB H100)
+
+The default script uses `PB_BUDGET=32768` / `PB_WRITE_MAX_TOKENS=8192`. To double the ACT context to **64K** (`PB_BUDGET=65536`) and WRITE to **16K** (`PB_WRITE_MAX_TOKENS=16384`) on 8× 80 GB GPUs without OOM, use context parallelism `CODEBASE_CP=4` so per-GPU packed tokens stay at `16384` (`max_tokens_per_gpu * CP = 65536`):
+
+```bash
+PB_BUDGET=65536 PB_WRITE_MAX_TOKENS=16384 \
+CODEBASE_NGPU=8 CODEBASE_TP=2 CODEBASE_CP=4 CODEBASE_MAX_TOK_PER_GPU=16384 \
+CODEBASE_NO_OFFLOAD=1 CODEBASE_SGLANG_MEM=0.45 \
+bash examples/programbench/train_4b_rime_absgain.sh
+```
+
+> **Verified runtime fixes included in this branch:**
+> - **Qwen3.5 `AutoProcessor` + string prompts (`miles/utils/data.py`)**: Qwen3.5 models load a multimodal `AutoProcessor` (`processor is not None`), while ProgramBench stream JSONLs store plain string task IDs in `"prompt"`. `Dataset` and `filter_long_prompt` now bypass `process_vision_info` (`multimodal_inputs = None`) for plain `str` prompts instead of raising `AssertionError: prompt must be a list when processor is not None`.
+> - **Cold-start Triton autotune OOM guard (`miles/backends/megatron_utils/actor.py`)**: Calls `clear_memory()` right before `actor_train` to flush cached `log_probs` blocks back to the CUDA driver before backward/Triton autotuning.
+> - **Ray worker env forwarding (`run_programbench_qwen3.5_4B.sh`)**: Forwards `PBDOCKER_PROXY_SOCK`, `PBDOCKER_ROOT`, `HF_TOKEN`, and `TMPDIR` into `RUNTIME_ENV_JSON`, and makes `CODEBASE_NO_OFFLOAD` overridable in `train_4b_rime_absgain.sh`.
 
 ### 1.3 Install ProgramLab Task Definitions & Hidden Tests
 
@@ -341,6 +373,7 @@ Each training prompt row is a stream of up to `PB_TURNS` (default `8`) attempts 
 | `programbench_rollout.py` | Async Protocol B ACT–WRITE rollout (`generate` / `run_stream`), TITO token context, `PB_TRAIN_ACT_ONLY`, trajectory logging |
 | `pb_env.py` | Container lifecycle (`ProgramBenchWorkspace`), XML/JSON/fenced bash action parser, `TaskSpec`, `evaluate_submission` bridging `programbench.eval.eval.Evaluator` (with `programbench==1.2.4` compat & `pytest-rerunfailures` guard) |
 | `pbdocker` | Rootless Apptainer-backed Docker CLI shim for HPC nodes without Docker (e.g., Babel) |
+| `pbdocker_proxy_server.py` / `pbdocker_proxy_client.py` | Host-side UNIX socket proxy & drop-in CLI client so containerized Miles (`miles_dev.sif`) can invoke host `pbdocker` without Apptainer nesting |
 | `prompts.py` | Cleanroom ACT prompt, Protocol B scalar summary, two-section WRITE prompt, `memory_format_ok` |
 | `programbench_judge.py` | Async 4-dimension LLM exploration judge (`explore_score = sum / 8.0`; graceful `None` fallback on transient API errors) |
 | `programbench_advantage.py` | `abs_gain` (default) and `grpo` ACT advantage post-processing; preserves exploration shaping & WRITE GRPO |
@@ -368,12 +401,14 @@ Each training prompt row is a stream of up to `PB_TURNS` (default `8`) attempts 
 | `PB_JUDGE_MODEL` | `gpt-5.1` | Judge model (`PB_JUDGE_REASONING_EFFORT=none` for reasoning models) |
 | `PB_ACT_ADV_MODE` | `abs_gain` | `abs_gain` or `grpo` |
 | `PB_ACT_GAIN_SCALE` / `PB_ACT_INVALID_PENALTY` | `3.0` / `-0.3` | `abs_gain` positive scale and invalid-submit penalty |
-| `PB_TURNS` / `PB_MAX_STEPS` / `PB_BUDGET` | `8` / `60` / `32768` | Attempts per stream, max bash calls per attempt (`0` = unlimited, budget/submit only), context token budget |
+| `PB_TURNS` / `PB_MAX_STEPS` / `PB_BUDGET` | `8` / `60` / `32768` | Attempts per stream, max bash calls per attempt (`0` = unlimited, budget/submit only), context token budget (set `65536` with `CODEBASE_CP=4 CODEBASE_MAX_TOK_PER_GPU=16384` for 64K ACT) |
+| `PB_WRITE_MAX_TOKENS` | `8192` | Max tokens for WRITE memory update (e.g., `16384` for 16K WRITE) |
 | `PB_REASONING_EFFORT` | *(empty = model default)* | Optional `reasoning_effort` passed to chat templates that support it (e.g., `medium` / `low` / `xhigh` for Qwen3.8) |
 | `PB_DISABLE_RERUNFAILURES` | `1` | Disables `pytest-rerunfailures` `--reruns` during evaluation (`1` avoids `pytest-rerunfailures>=16.7` JUnit `<rerun>` mis-scoring in `programbench==1.2.4` and speeds up eval ~3×; JUnit entries are also deduplicated by test name) |
 | `PB_CONTAINER_CPUS` / `PB_EVAL_CPUS` | `8` / `8` | CPU limit per ACT / Evaluator container (lower if CPU cores < 128) |
-| `CODEBASE_NGPU` / `CODEBASE_TP` | `8` / `2` | GPU count and Megatron tensor parallel size |
+| `CODEBASE_NGPU` / `CODEBASE_TP` / `CODEBASE_CP` | `8` / `2` / `1` | GPU count, tensor parallel size, and context parallel size (use `CP=4` + `CODEBASE_MAX_TOK_PER_GPU=16384` for 64K ACT on 8×80GB) |
 | `CODEBASE_ROLLOUT_BATCH_SIZE` / `CODEBASE_N_SAMPLES` | `2` / `8` | Prompts per rollout × sibling streams per prompt (16 concurrent streams) |
-| `PROGRAMBENCH_DOCKER_EXECUTABLE` | auto (`docker` / `pbdocker`) | Container CLI binary (point to `examples/programbench/pbdocker` on Babel HPC) |
+| `PROGRAMBENCH_DOCKER_EXECUTABLE` | auto (`docker` / `pbdocker`) | Container CLI binary (point to `pbdocker` on host or `pbdocker_proxy_client.py` inside `miles_dev.sif`) |
+| `PBDOCKER_PROXY_SOCK` | *(unset)* | UNIX socket path for host `pbdocker_proxy_server.py` when running Miles inside Apptainer |
 | `PBDOCKER_ROOT` | `/scratch/$USER/pbdocker` | Cache/overlay root directory used by `pbdocker` |
 | `PB_WORK_TMPDIR` | `$TMPDIR` / OS default | Scratch directory for transient per-turn `submission.tar.gz` archives |

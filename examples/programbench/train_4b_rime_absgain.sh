@@ -18,7 +18,7 @@ export RAY_health_check_failure_threshold=10
 export RAY_health_check_period_ms=30000
 export RAY_grpc_client_keepalive_time_ms=60000
 export RAY_grpc_client_keepalive_timeout_ms=30000
-export CODEBASE_NO_OFFLOAD=1
+export CODEBASE_NO_OFFLOAD="${CODEBASE_NO_OFFLOAD:-1}"
 export CODEBASE_SGLANG_RECAPTURE_PATCH=1
 export TORCH_NCCL_HEARTBEAT_TIMEOUT_SEC=3600
 
