@@ -94,12 +94,23 @@ export PB_WORK_TMPDIR="/scratch/$USER/pb_tmp"
 > ```
 > Make sure host RHEL9 SSL env vars (`SSL_CERT_FILE SSL_CERT_DIR CURL_CA_BUNDLE REQUESTS_CA_BUNDLE`) are `unset` before invoking Apptainer / HuggingFace CLI, and pass `HF_TOKEN` when downloading from HuggingFace to avoid anonymous rate limits.
 
-### 1.2.1 Verified 64K ACT + 16K WRITE Recipe (8× 80 GB H100)
+### 1.2.1 Verified 64K ACT + 25.6K WRITE & Production Scaling Recipe (4B / Qwen3.8-27B)
 
-The default script uses `PB_BUDGET=32768` / `PB_WRITE_MAX_TOKENS=8192`. To double the ACT context to **64K** (`PB_BUDGET=65536`) and WRITE to **16K** (`PB_WRITE_MAX_TOKENS=16384`) on 8× 80 GB GPUs without OOM, use context parallelism `CODEBASE_CP=4` so per-GPU packed tokens stay at `16384` (`max_tokens_per_gpu * CP = 65536`):
+For full-scale formal training (including **Qwen3.8-27B** as base model), use the following recommended settings:
+- **Context & WRITE budget**: `PB_BUDGET=65536` (64K ACT), `PB_WRITE_MAX_TOKENS=25600` (25.6K WRITE, default), `PB_MAX_STEPS=0` (no step cap; budget/submit only).
+- **Reasoning effort (Qwen3.8-27B)**: set **`PB_REASONING_EFFORT=medium`** (passed into `apply_chat_template` for both ACT and WRITE).
+- **Sampling parameters (`CODEBASE_TRAIN_EXTRA_ARGS` / `ROLLOUT_ARGS`)**: set **`--rollout-top-p 0.95 --rollout-top-k 20`** (also wired as defaults `CODEBASE_TOP_P=0.95`, `CODEBASE_TOP_K=20`, and can be explicitly enforced via `CODEBASE_TRAIN_EXTRA_ARGS="--rollout-top-p 0.95 --rollout-top-k 20"`).
+- **Adjusting `CODEBASE_TP` and `CODEBASE_CP` by node / GPU count**:
+  - Keep two invariants: **`(total_GPUs) % (TP * CP) == 0`** and **`CODEBASE_MAX_TOK_PER_GPU * CODEBASE_CP >= PB_BUDGET`**.
+  - **Qwen3.5-4B on 1× 8×80 GB H100 (verified in `SMOKE=1`)**: `CODEBASE_NGPU=8`, `CODEBASE_TP=2`, `CODEBASE_CP=4`, `CODEBASE_MAX_TOK_PER_GPU=16384`, `CODEBASE_NO_OFFLOAD=1`, `CODEBASE_SGLANG_MEM=0.45`.
+  - **Qwen3.8-27B on 1 node or multi-node 8×80 GB**: adjust `CODEBASE_TP` (typically `TP=4` or `TP=8` depending on model size and VRAM), `CODEBASE_CP` (`CP=2` or `CP=4` across available GPUs/nodes so `max_tokens_per_gpu * CP >= 65536`), `--rollout-num-gpus-per-engine` (e.g., `2` or `4` for 27B SGLang serving), and `--actor-num-nodes` / `--rollout-num-gpus` to match your node count.
 
 ```bash
-PB_BUDGET=65536 PB_WRITE_MAX_TOKENS=16384 \
+# Example: 64K ACT + 25.6K WRITE on 1x 8x80GB H100 (Qwen3.5-4B; for Qwen3.8-27B also set
+# CODEBASE_MODEL_SCRIPT, PB_REASONING_EFFORT=medium, and scale TP/CP/nodes accordingly)
+PB_BUDGET=65536 PB_WRITE_MAX_TOKENS=25600 PB_MAX_STEPS=0 \
+PB_REASONING_EFFORT=medium \
+CODEBASE_TRAIN_EXTRA_ARGS="--rollout-top-p 0.95 --rollout-top-k 20" \
 CODEBASE_NGPU=8 CODEBASE_TP=2 CODEBASE_CP=4 CODEBASE_MAX_TOK_PER_GPU=16384 \
 CODEBASE_NO_OFFLOAD=1 CODEBASE_SGLANG_MEM=0.45 \
 bash examples/programbench/train_4b_rime_absgain.sh
@@ -402,11 +413,13 @@ Each training prompt row is a stream of up to `PB_TURNS` (default `8`) attempts 
 | `PB_ACT_ADV_MODE` | `abs_gain` | `abs_gain` or `grpo` |
 | `PB_ACT_GAIN_SCALE` / `PB_ACT_INVALID_PENALTY` | `3.0` / `-0.3` | `abs_gain` positive scale and invalid-submit penalty |
 | `PB_TURNS` / `PB_MAX_STEPS` / `PB_BUDGET` | `8` / `0` / `32768` | Attempts per stream, max bash calls per attempt (`0` = unlimited, budget/submit only), context token budget (set `65536` with `CODEBASE_CP=4 CODEBASE_MAX_TOK_PER_GPU=16384` for 64K ACT) |
-| `PB_WRITE_MAX_TOKENS` | `8192` | Max tokens for WRITE memory update (e.g., `16384` for 16K WRITE) |
-| `PB_REASONING_EFFORT` | *(empty = model default)* | Optional `reasoning_effort` passed to chat templates that support it (e.g., `medium` / `low` / `xhigh` for Qwen3.8) |
+| `PB_WRITE_MAX_TOKENS` | `25600` | Max tokens for WRITE memory update |
+| `PB_REASONING_EFFORT` | *(empty = model default)* | Optional `reasoning_effort` passed to chat templates that support it; **set `medium` for formal Qwen3.8-27B training** |
+| `CODEBASE_TOP_P` / `CODEBASE_TOP_K` | `0.95` / `20` | Rollout sampling `--rollout-top-p` and `--rollout-top-k` (can also be passed via `CODEBASE_TRAIN_EXTRA_ARGS="--rollout-top-p 0.95 --rollout-top-k 20"`) |
+| `CODEBASE_TRAIN_EXTRA_ARGS` | *(empty)* | Extra CLI flags forwarded to `train.py` (e.g., `--rollout-top-p 0.95 --rollout-top-k 20`, multi-node `--actor-num-nodes`) |
 | `PB_DISABLE_RERUNFAILURES` | `1` | Disables `pytest-rerunfailures` `--reruns` during evaluation (`1` avoids `pytest-rerunfailures>=16.7` JUnit `<rerun>` mis-scoring in `programbench==1.2.4` and speeds up eval ~3×; JUnit entries are also deduplicated by test name) |
 | `PB_CONTAINER_CPUS` / `PB_EVAL_CPUS` | `8` / `8` | CPU limit per ACT / Evaluator container (lower if CPU cores < 128) |
-| `CODEBASE_NGPU` / `CODEBASE_TP` / `CODEBASE_CP` | `8` / `2` / `1` | GPU count, tensor parallel size, and context parallel size (use `CP=4` + `CODEBASE_MAX_TOK_PER_GPU=16384` for 64K ACT on 8×80GB) |
+| `CODEBASE_NGPU` / `CODEBASE_TP` / `CODEBASE_CP` | `8` / `2` / `1` | GPU count, tensor parallel size, and context parallel size — **adjust TP/CP (and `CODEBASE_MAX_TOK_PER_GPU`) based on model size & node count** so `(total_GPUs) % (TP * CP) == 0` and `max_tokens_per_gpu * CP >= PB_BUDGET` (e.g., 4B 1×8×80GB: `TP=2, CP=4, max_tok=16384`; 27B multi-node: `TP=4/8, CP=2/4`) |
 | `CODEBASE_ROLLOUT_BATCH_SIZE` / `CODEBASE_N_SAMPLES` | `2` / `8` | Prompts per rollout × sibling streams per prompt (16 concurrent streams) |
 | `PROGRAMBENCH_DOCKER_EXECUTABLE` | auto (`docker` / `pbdocker`) | Container CLI binary (point to `pbdocker` on host or `pbdocker_proxy_client.py` inside `miles_dev.sif`) |
 | `PBDOCKER_PROXY_SOCK` | *(unset)* | UNIX socket path for host `pbdocker_proxy_server.py` when running Miles inside Apptainer |

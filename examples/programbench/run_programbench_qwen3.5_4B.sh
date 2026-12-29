@@ -110,6 +110,8 @@ ROLLOUT_ARGS=(
   --n-samples-per-prompt ${CODEBASE_N_SAMPLES:-8}
   --rollout-max-response-len ${CODEBASE_MAX_RESP:-32768}
   --rollout-temperature ${CODEBASE_TEMP:-1}
+  --rollout-top-p ${CODEBASE_TOP_P:-0.95}
+  --rollout-top-k ${CODEBASE_TOP_K:-20}
   --global-batch-size ${CODEBASE_GLOBAL_BATCH_SIZE:-16}
   --balance-data
   --log-multi-turn
@@ -251,7 +253,7 @@ RUNTIME_ENV_JSON="{
     \"PB_WRITE_THINKING\": \"${PB_WRITE_THINKING:-1}\",
     \"PB_REASONING_EFFORT\": \"${PB_REASONING_EFFORT:-}\",
     \"PB_DISABLE_RERUNFAILURES\": \"${PB_DISABLE_RERUNFAILURES:-1}\",
-    \"PB_WRITE_MAX_TOKENS\": \"${PB_WRITE_MAX_TOKENS:-8192}\",
+    \"PB_WRITE_MAX_TOKENS\": \"${PB_WRITE_MAX_TOKENS:-25600}\",
     \"PB_TASK_REWARD\": \"${PB_TASK_REWARD:-gain}\",
     \"PB_IMPLICIT_SUBMIT\": \"${PB_IMPLICIT_SUBMIT:-0}\",
     \"PB_WRITE_WINDOW\": \"${PB_WRITE_WINDOW:-3}\",

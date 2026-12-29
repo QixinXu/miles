@@ -71,7 +71,7 @@ def episode_config(meta: dict[str, Any]) -> SimpleNamespace:
         act_thinking=_env_flag("PB_ACT_THINKING", True),
         write_thinking=_env_flag("PB_WRITE_THINKING", True),
         reasoning_effort=_env("PB_REASONING_EFFORT", ""),
-        write_max_tokens=int(_env("PB_WRITE_MAX_TOKENS", "8192")),
+        write_max_tokens=int(_env("PB_WRITE_MAX_TOKENS", "25600")),
         task_reward=_env("PB_TASK_REWARD", "gain"),  # "gain" (default) or "level"
         implicit_submit=_env_flag("PB_IMPLICIT_SUBMIT", False),
         write_window=int(_env("PB_WRITE_WINDOW", "3")),
