@@ -528,6 +528,17 @@ def evaluate_submission(
     # Deduplicate by full_name (keeping the final attempt per test) in case any JUnit XML
     # contains multiple entries for the same test (e.g. rerunfailures plugin).
     deduped = list({t.full_name: t for t in filtered}.values())
+    branch_errors = getattr(raw_res, "test_branch_errors", None) or {}
+    error_code = raw_res.error_code
+    error_details = raw_res.error_details or ""
+    if error_code is None and len(deduped) == 0 and branch_errors:
+        sample_errs = []
+        for b_name, errs in list(branch_errors.items())[:3]:
+            codes = ",".join(getattr(e, "error_code", str(e)) for e in (errs or []))
+            sample_errs.append(f"{b_name}:{codes}")
+        error_code = "all_branches_failed"
+        error_details = f"0 test results across {len(branch_errors)} failed branch(es): " + "; ".join(sample_errs)
+        print(f"[pb_env] WARNING {task.instance_id}: {error_details}", flush=True)
     compile_ok = raw_res.error_code is None and (raw_res.executable_hash is not None or len(deduped) > 0)
     total = len(deduped) if len(deduped) > 0 else task.active_tests
     passed = sum(1 for t in deduped if t.is_resolved) if compile_ok else 0
@@ -537,8 +548,8 @@ def evaluate_submission(
         passed=passed,
         total=total,
         score=float(score),
-        error_code=raw_res.error_code,
-        error_details=(raw_res.error_details or "")[:500] if raw_res.error_details else None,
+        error_code=error_code,
+        error_details=error_details[:500] if error_details else None,
         wall_seconds=round(time.time() - t0, 2),
         explicit_submit=explicit_submit,
     )

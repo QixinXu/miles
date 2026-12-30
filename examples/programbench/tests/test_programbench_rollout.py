@@ -498,3 +498,13 @@ def test_act_only_modes_with_and_without_explore(monkeypatch):
     assert all(s.metadata["explore_score"] == 0.75 for s in samples1)
     assert "[Memory of what you've learned so far]" in prompts1[2]
 
+
+def test_pbdocker_isolated_home_and_no_pip_no_index():
+    pbd = (MILES_ROOT / "examples/programbench/pbdocker").read_text()
+    assert "PIP_NO_INDEX" not in pbd
+    assert '"--home"' in pbd and ":/pb_home" in pbd
+    assert '("PYTHONUSERBASE", "/pb_home/.local")' in pbd
+    assert '("PIP_CACHE_DIR", "/pb_home/.cache/pip")' in pbd
+    assert '("HOME", "/pb_home")' not in pbd
+
+

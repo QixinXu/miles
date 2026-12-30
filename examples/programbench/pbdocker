@@ -198,6 +198,8 @@ def cmd_run(args: list[str]) -> int:
 
     empty_scratch = cdir / "empty_scratch"
     empty_scratch.mkdir(parents=True, exist_ok=True)
+    home_dir = cdir / "home"
+    home_dir.mkdir(parents=True, exist_ok=True)
     tmp_dir = cdir / "tmp"
     tmp_dir.mkdir(parents=True, exist_ok=True)
     resolv_file = cdir / "resolv.conf"
@@ -209,24 +211,29 @@ def cmd_run(args: list[str]) -> int:
         except Exception:
             resolv_file.write_text("nameserver 0.0.0.0\n")
 
+    existing_keys = {kv.split("=", 1)[0] for kv in envs}
+    for k, v in (
+        ("PYTHONUSERBASE", "/pb_home/.local"),
+        ("PIP_CACHE_DIR", "/pb_home/.cache/pip"),
+    ):
+        if k not in existing_keys:
+            envs.append(f"{k}={v}")
+            existing_keys.add(k)
+
     if cpus:
         try:
             n_cpu = max(1, int(float(cpus)))
-            existing_keys = {kv.split("=", 1)[0] for kv in envs}
             for k, v in (
                 ("PYTEST_XDIST_AUTO_NUM_WORKERS", str(n_cpu)),
                 ("GOMAXPROCS", str(n_cpu)),
                 ("CARGO_BUILD_JOBS", str(n_cpu)),
                 ("OMP_NUM_THREADS", str(n_cpu)),
-                ("PIP_NO_INDEX", "1"),
             ):
                 if k not in existing_keys:
                     envs.append(f"{k}={v}")
+                    existing_keys.add(k)
         except ValueError:
             pass
-    else:
-        if not any(kv.startswith("PIP_NO_INDEX=") for kv in envs):
-            envs.append("PIP_NO_INDEX=1")
 
     start_cmd = [
         APPTAINER,
@@ -234,7 +241,8 @@ def cmd_run(args: list[str]) -> int:
         "start",
         "--cleanenv",
         "--containall",
-        "--no-home",
+        "--home",
+        f"{home_dir}:/pb_home",
         "--overlay",
         str(ovl),
         "--bind",
